@@ -827,8 +827,15 @@ test('revokes a live writer and fences the next attempted edit', async ({ page, 
   }
 })
 
-test('restores with the old tab open and rebinds it to the restored generation', async ({ page, browser, request, baseURL }) => {
-  const { node_id: node, first_revision_id: revision, owner_user: owner } = await setupScene(request)
+test('restores a journal revision with the old tab open and rebinds it to the restored generation', async ({ page, browser, request, baseURL }) => {
+  const { node_id: node, owner_user: owner } = await setupScene(request)
+  const url = `${API}/documents/${node}`
+  const headers = { 'X-E2E-User': String(owner), Accept: 'application/json' }
+  const writer = await session(BACKEND, node, 1)
+  expect(writer.mode).toBe('write')
+  const checkpoint = await request.post(`${url}/revisions`, { headers, data: { label: 'Journal before edit' } })
+  expect(checkpoint.status(), await checkpoint.text()).toBe(201)
+  const { data: { id: revision } } = await checkpoint.json()
   await page.goto(`${baseURL}/?node=${node}&user=1`)
   await expect(page.getByTestId('status')).toHaveText('connected:writable')
   await typeInto(page, 'BEFORE-RESTORE')
@@ -838,8 +845,6 @@ test('restores with the old tab open and rebinds it to the restored generation',
     await request.post(`${BACKEND}/e2e/document/${node}/drain`)
   }
   await expect.poll(async () => (await journal(request, node)).checkpoint_seq).toBe(before.head_seq)
-  const url = `${API}/documents/${node}`
-  const headers = { 'X-E2E-User': String(owner), Accept: 'application/json' }
   const content = await request.get(`${url}/content`, { headers })
   expect(content.ok(), await content.text()).toBeTruthy()
   const etag = content.headers().etag

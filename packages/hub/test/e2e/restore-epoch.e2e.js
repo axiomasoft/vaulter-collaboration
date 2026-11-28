@@ -42,7 +42,13 @@ test('V12: a restore during a live session fences the old room; the reopened roo
     .includes(earlier.words), 'the checkpoint of the first edit')
   // The restore keeps the checkpoint as a revision and closes the generation.
   await restore(BACKEND, scene.node_id, scene.first_revision_id, scene.writer_user)
-  assert.equal((await stored(BACKEND, scene.node_id)).epoch, 2)
+  const restored = await stored(BACKEND, scene.node_id)
+  assert.equal(restored.epoch, writerSession.generation + 1)
+  assert.equal(restored.write_mode, 'snapshot')
+  const reader = await session(BACKEND, scene.node_id, scene.viewer_user)
+  assert.equal(reader.mode, 'read')
+  assert.equal(reader.generation, restored.epoch)
+  assert.equal((await stored(BACKEND, scene.node_id)).write_mode, 'snapshot')
 
   // The old room keeps editing: its next append is refused and the hub closes the room.
   const late = writer.edit('Late edit after restore')
@@ -51,14 +57,18 @@ test('V12: a restore during a live session fences the old room; the reopened roo
   writer.destroy()
 
   const fenced = await stored(BACKEND, scene.node_id)
-  assert.equal(fenced.epoch, 2)
+  assert.equal(fenced.epoch, restored.epoch)
   assert.equal(JSON.stringify(fenced.content).includes('Late edit after restore'), false)
   assert.equal(JSON.stringify(fenced.content).includes('Edit before restore'), false)
 
-  // A new session opens the next generation on a NEW Y.Doc.
+  // The first writer opens a journal generation. Subsequent writers join it.
   const reopenedSession = await session(BACKEND, scene.node_id, scene.writer_user)
   assert.equal(reopenedSession.mode, 'write')
-  assert.equal(reopenedSession.generation, 2)
+  assert.equal(reopenedSession.generation, restored.epoch + 1)
+  assert.equal((await stored(BACKEND, scene.node_id)).write_mode, 'journal')
+  const repeated = await session(BACKEND, scene.node_id, scene.writer_user)
+  assert.equal(repeated.generation, reopenedSession.generation)
+  assert.equal(repeated.options.room, reopenedSession.options.room)
   assert.notEqual(reopenedSession.options.room, writerSession.options.room)
   const reopened = await connect(HUB, reopenedSession, clients)
   await eventually(() => text(reopened.doc).includes('Hello from setup'), 'the restored content')
