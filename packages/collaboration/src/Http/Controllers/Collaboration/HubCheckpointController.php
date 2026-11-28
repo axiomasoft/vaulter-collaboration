@@ -6,6 +6,7 @@ namespace Vaulter\Collaboration\Http\Controllers\Collaboration;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use JsonException;
 use Illuminate\Validation\ValidationException;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
@@ -45,7 +46,9 @@ final readonly class HubCheckpointController
         $through = $request->input('covered_through');
         $version = $request->input('expected_checkpoint_version');
         $state = $request->input('state');
-        $content = $request->input('content');
+        // TrimStrings and ConvertEmptyStringsToNull rewrite parsed input. The signature
+        // covers the raw body, and the projection's text has to survive boundary spaces.
+        $content = $this->signedContent($request);
         $protocol = $request->input('protocol');
         $format = $request->input('state_format');
         $schema = $request->input('schema_version');
@@ -103,5 +106,17 @@ final readonly class HubCheckpointController
         }
 
         return $decoded;
+    }
+
+    /** The projection object from the signed body, before middleware rewrites strings. */
+    private function signedContent(Request $request): mixed
+    {
+        try {
+            $signed = json_decode($request->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return null;
+        }
+
+        return is_array($signed) ? ($signed['content'] ?? null) : null;
     }
 }
