@@ -66,12 +66,12 @@ export function validateCollaborationSession(session: CollaborationSession): { e
     throw new Error('Invalid collaboration session')
   }
   // Appends follow the room, not the node the editor asked for. The name must end in
-  // ".<drive>.<node>.<generation>" for THIS session's node. The trailing generation is the
-  // room's own; `session.generation` is checked separately when the document is replaced.
+  // ".<drive>.<node>.<generation>" for THIS session, and that generation is the one
+  // stamped on envelopes. A room for another generation must not be joined.
   const bound = `.${driveId}.${session.node_id}.`
   const at = room.lastIndexOf(bound)
   const embedded = at < 0 ? '' : room.slice(at + bound.length)
-  if (!/^(0|[1-9][0-9]*)$/.test(embedded)) {
+  if (!/^(0|[1-9][0-9]*)$/.test(embedded) || embedded !== String(session.generation)) {
     throw new Error('Invalid collaboration options')
   }
   return { endpoint: session.endpoint, room }
