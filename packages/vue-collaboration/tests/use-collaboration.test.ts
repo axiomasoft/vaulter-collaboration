@@ -780,15 +780,27 @@ describe('neutral session preflight', () => {
     vm.dispose()
   })
 
-  it('replaces the document when generation changes even if a backend keeps the room option', async () => {
+  it('replaces the document when the generation changes and the room names that generation', async () => {
     const token = vi.fn().mockResolvedValueOnce(hocuspocusSession())
-      .mockResolvedValueOnce(hocuspocusSession({ generation: 1 }))
+      .mockResolvedValueOnce(hocuspocusSession({ generation: 1, options: { room: 'vaulter.documents.7.42.1', drive_id: '7' } }))
     const provider = fakeProvider()
     const vm = collaboration(token, { providers: { createHocuspocusProvider: () => provider.handle } })
     await vm.connect()
     const first = vm.doc.value
     await vm.connect()
     expect(vm.doc.value).not.toBe(first)
+    vm.dispose()
+  })
+
+  it('refuses a session whose room generation is not the session generation', async () => {
+    const token = vi.fn().mockResolvedValueOnce(hocuspocusSession())
+      .mockResolvedValueOnce(hocuspocusSession({ generation: 1 }))
+    const factory = vi.fn(() => fakeProvider().handle)
+    const vm = collaboration(token, { providers: { createHocuspocusProvider: factory } })
+    await vm.connect()
+    await expect(vm.connect()).rejects.toThrow(/Invalid collaboration options/)
+    expect(factory).toHaveBeenCalledTimes(1)
+    expect(vm.connected.value).toBe(false)
     vm.dispose()
   })
 })
