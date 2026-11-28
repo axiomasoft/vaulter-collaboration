@@ -51,6 +51,11 @@ export interface AwarenessLike {
   getStates: () => Map<number, Record<string, unknown>>
   on: (event: 'change' | 'update', handler: () => void) => void
   off: (event: 'change' | 'update', handler: () => void) => void
+  /** Yjs copies `doc.clientID` once. Present when the transport owns that copy. */
+  clientID?: number
+  meta?: Map<number, { clock: number; lastUpdated: number }>
+  getLocalState?: () => Record<string, unknown> | null
+  setLocalState?: (state: Record<string, unknown> | null) => void
 }
 
 /**
@@ -241,6 +246,20 @@ function defaultHocuspocusProvider(args: {
   }
 }
 
+function retargetAwareness(awareness: AwarenessLike | null | undefined, clientId: number): void {
+  if (!awareness?.getLocalState || !awareness.setLocalState || awareness.clientID === undefined || awareness.clientID === clientId) {
+    return
+  }
+  const local = awareness.getLocalState()
+  if (local !== null) awareness.setLocalState(null)
+  awareness.clientID = clientId
+  // Peers ignore a first non-null state at clock zero. Retain any clock already observed for this ID.
+  if (awareness.meta && !awareness.meta.has(clientId)) {
+    awareness.meta.set(clientId, { clock: 0, lastUpdated: Date.now() })
+  }
+  if (local !== null) awareness.setLocalState(local)
+}
+
 function collaboratorsFrom(awareness: AwarenessLike | null | undefined): Collaborator[] {
   if (!awareness) {
     return []
@@ -297,6 +316,7 @@ export function openCollaborationTransport(
       && (binding.clientId === clientId || (binding.clientId === null && !options.doc.store.clients.has(options.doc.clientID)))) {
       options.doc.clientID = clientId
       binding.clientId = clientId
+      retargetAwareness(handle.awareness, clientId)
       negotiated = true
     } else {
       negotiated = message.profile === 'standard' && binding.clientId === null
