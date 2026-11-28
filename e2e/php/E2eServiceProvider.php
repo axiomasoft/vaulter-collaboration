@@ -402,6 +402,7 @@ final class E2eServiceProvider extends ServiceProvider
             return response()->json([
                 'node_id' => $node,
                 'epoch' => $document->collab_epoch,
+                'write_mode' => $document->write_mode->value,
                 'state_version' => $document->state_version,
                 'collab_state_size' => $document->syncState?->collab_state_size,
                 'content' => $document->payload?->content,
