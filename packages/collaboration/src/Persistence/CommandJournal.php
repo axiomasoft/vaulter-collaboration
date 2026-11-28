@@ -457,7 +457,8 @@ final readonly class CommandJournal
     /** @return array<string, mixed> */
     private function replay(stdClass $row): array
     {
-        if (LogTables::time($row->replay_until, 'UTC')?->greaterThan($this->tables->leaseClock()) !== true) {
+        if (LogTables::time($row->replay_until, 'UTC')?->greaterThan($this->tables->leaseClock()) !== true
+            && ($row->state !== 'committed' || ! is_string($row->receipt_id) || $row->receipt_id === '')) {
             throw new RoomWriteConflict('key_expired');
         }
 

@@ -95,6 +95,43 @@ it('terminally rejects an intent after Edit is revoked and refuses replay after 
     expect(fn () => $journal->status($scope, 'cmd-1'))->toThrow(NodeNotFoundException::class);
 });
 
+it('reports a committed command after the replay window and still expires an open one', function (): void {
+    Hub::configure();
+    $node = Hub::document();
+    $db = app(VaulterDatabase::class);
+    $db->write(fn () => Hub::aggregate($node)->forceFill(['write_mode' => 'journal'])->save());
+    $owner = (string) Str::uuid();
+    $db->transaction(function () use ($node, $owner): void {
+        $doc = app(CollaborativeState::class)->lock($node->getKey());
+        $rooms = app(RoomOwnership::class);
+        $rooms->selectProfile($doc, strict: true);
+        $rooms->acquire($doc, $owner);
+    });
+    $scope = new CommandActor(Actor::user(AccessTestHelpers::user())->ref(), null, 'test', 'writer', (string) $node->drive_id, (string) $node->getKey());
+    $journal = app(CommandJournal::class);
+    $committed = $journal->register($scope, 'cmd-committed', (string) Str::uuid(), hash('sha256', 'committed'), 0, 1, 0, ['atomic_effects' => []]);
+    $open = $journal->register($scope, 'cmd-open', (string) Str::uuid(), hash('sha256', 'open'), 0, 1, 0, ['atomic_effects' => []]);
+    $receipt = (string) Str::uuid();
+    $commands = fn () => DB::table(app(DatabaseOptions::class)->table('collaboration_commands'));
+    $commands()->where('id', $committed['id'])->update([
+        'state' => 'committed', 'receipt_id' => $receipt, 'owner_fence' => 1,
+        'base_seq' => 4, 'to_seq' => 4, 'from_seq' => null,
+        'evidence' => json_encode(['ranges' => []], JSON_THROW_ON_ERROR),
+        'finalized_at' => '2000-01-02 00:00:00', 'evidence_expires_at' => '2000-01-03 00:00:00',
+        'registered_at' => '2000-01-01 00:00:00', 'replay_until' => '2000-01-02 00:00:00',
+    ]);
+    $commands()->where('id', $open['id'])->update([
+        'registered_at' => '2000-01-01 00:00:00', 'replay_until' => '2000-01-02 00:00:00',
+    ]);
+
+    $status = $journal->status($scope, 'cmd-committed');
+    expect($status['state'])->toBe('committed')
+        ->and($status['receipt_id'])->toBe($receipt)
+        ->and($status['generation'])->toBe(0)
+        ->and($status['to_seq'])->toBe(4);
+    expect(fn () => $journal->status($scope, 'cmd-open'))->toThrow(RoomWriteConflict::class, 'key_expired');
+});
+
 it('leaves a command running when its stored authority is malformed', function (): void {
     Hub::configure();
     $node = Hub::document();
