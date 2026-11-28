@@ -40,6 +40,7 @@ async function journal(request: APIRequestContext, node: string): Promise<{
   generation: number
   head_seq: number
   checkpoint_seq: number
+  owner_fence: number
   pending_through_seq: number | null
   receipts: Receipt[]
 }> {
@@ -139,8 +140,7 @@ async function compactPending(request: APIRequestContext, node: string, cli: str
   })
 }
 
-async function restoreBeforeSettle(request: APIRequestContext, cli: string, secret: string) {
-  const scene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
+async function runPreparedCommand(request: APIRequestContext, scene: Scene, secret: string, command: string, settle: typeof hubBackend.settleCommand) {
   const writer = await session(BACKEND, scene.node_id, 1)
   const config = buildConfig({ VAULTER_BACKEND_URL: BACKEND, VAULTER_COLLAB_WEBHOOK_SECRET: secret })
   const credentials = { token: writer.token, room: writer.options.room }
@@ -154,34 +154,66 @@ async function restoreBeforeSettle(request: APIRequestContext, cli: string, secr
       async settleCommand(...args: Parameters<typeof hubBackend.settleCommand>) {
         const [body] = args
         if (body.kind !== 'commit') return hubBackend.settleCommand(...args)
-        // The room holds the fence and has prepared the actual update. Restore before that update reaches PHP.
         expect(body.updates).toHaveLength(1)
-        await restore(BACKEND, scene.node_id, scene.first_revision_id, scene.owner_user)
-        const result = await hubBackend.settleCommand(...args)
-        expect(result).toMatchObject({ state: 'rejected', rejection_code: 'generation_changed', receipt_id: null })
-        return result
+        return settle(...args)
       },
     },
   })
   const doc = new Y.Doc()
   try {
     const room = await rooms.open(log, doc, {})
-    // The seed is a durable write. Publish it before requesting the restore.
-    await compactPending(request, scene.node_id, cli, secret)
     const url = `${BACKEND}/e2e/document/${scene.node_id}/command`
-    const registered = await request.post(url, { data: { command: 'A42-gen-rest', position: room.seq.appliedSeq } })
+    const registered = await request.post(url, { data: { command, position: room.seq.appliedSeq } })
     expect(await registered.json()).toMatchObject({ state: 'running', generation: writer.generation })
     await room.process()
-    const status = await request.get(`${url}/A42-gen-rest`)
-    expect(await status.json()).toMatchObject({ state: 'rejected', rejection_code: 'generation_changed', receipt_id: null })
-    const current = await journal(request, scene.node_id)
-    expect(current.generation).toBe(writer.generation + 1)
-    expect(current.head_seq ?? 0).toBe(0)
-    expect(current.receipts).toEqual([])
+    return writer.generation
   } finally {
     await rooms.stop()
     doc.destroy()
   }
+}
+
+async function restoreBeforeSettle(request: APIRequestContext, cli: string, secret: string) {
+  const scene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
+  const generation = await runPreparedCommand(request, scene, secret, 'A42-gen-rest', async (body, options) => {
+    // Publish the seed and restore after preparation, before the signed command update reaches PHP.
+    await compactPending(request, scene.node_id, cli, secret)
+    await restore(BACKEND, scene.node_id, scene.first_revision_id, scene.owner_user)
+    const result = await hubBackend.settleCommand(body, options)
+    expect(result).toMatchObject({ state: 'rejected', rejection_code: 'generation_changed', receipt_id: null })
+    return result
+  })
+  const status = await request.get(`${BACKEND}/e2e/document/${scene.node_id}/command/A42-gen-rest`)
+  expect(await status.json()).toMatchObject({ state: 'rejected', rejection_code: 'generation_changed', receipt_id: null })
+  const current = await journal(request, scene.node_id)
+  expect(current.generation).toBe(generation + 1)
+  expect(current.head_seq ?? 0).toBe(0)
+  expect(current.receipts).toEqual([])
+}
+
+async function takeoverBeforeSettle(request: APIRequestContext, secret: string) {
+  const scene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
+  const outcome = runPreparedCommand(request, scene, secret, 'A42-stale-owner', async (body, options) => {
+    const { document_id, generation, owner_id, owner_fence } = body
+    const address = { document_id, generation }
+    const successor = { ...address, owner_id: randomUUID() }
+    await hubBackend.renewOwnership({ ...address, owner_id, owner_fence, release: true }, options)
+    const lease = await hubBackend.acquireOwnership(successor, options)
+    try {
+      expect(lease.owner_fence).toBeGreaterThan(owner_fence)
+      return await hubBackend.settleCommand(body, options)
+    } finally {
+      await hubBackend.renewOwnership({ ...successor, owner_fence: lease.owner_fence, release: true }, options)
+    }
+  })
+  await expect(outcome).rejects.toMatchObject({
+    status: 409, code: 'stale_owner', message: expect.stringContaining('collab/commands/settle '),
+  })
+  const current = await journal(request, scene.node_id)
+  expect(current.head_seq).toBe(1)
+  expect(current.receipts).toHaveLength(1)
+  const status = await request.get(`${BACKEND}/e2e/document/${scene.node_id}/command/A42-stale-owner`)
+  expect(await status.json()).toMatchObject({ state: 'running', receipt_id: null, to_seq: null })
 }
 
 // The strict stand uses its own ports and runs this scenario with a fresh PHP/PostgreSQL
@@ -451,24 +483,7 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
       await pageA.keyboard.type('!')
       await expect(pageA.getByTestId('save-status')).toHaveText('saved')
 
-      // stale_owner: old fence 1 rejected after Hub B acquired fence >= 2
-      const staleSettle = signedControl({
-        document_id: handoffScene.node_id,
-        generation: j0.generation,
-        owner_id: randomUUID(),
-        owner_fence: j0.owner_fence,
-        base_seq: j0.head_seq,
-        kind: 'reject',
-        id: randomUUID(),
-        fingerprint: '0'.repeat(64),
-        reason: 'precondition_failed',
-        updates: [],
-      })
-      const staleRes = await request.post(`${API}/collaboration/hub/commands/settle`, {
-        data: staleSettle.raw,
-        headers: { ...staleSettle.headers, 'X-Vaulter-Collab-Protocol': '2' },
-      })
-      expect(staleRes.status()).toBe(409)
+      expect((await journal(request, handoffScene.node_id)).owner_fence).toBeGreaterThan(j0.owner_fence)
 
       // clientID=100 forgery rejection
       const forgedDoc = new Y.Doc()
@@ -512,6 +527,9 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
           await ended
         }
       }))
+      // No background owner can claim this command between the two explicit lease holders.
+      await takeoverBeforeSettle(request, secret)
+
       const revScene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene & { second_writer_grant_id: string }
       await session(BACKEND, revScene.node_id, 3)
       const editRevoked = await request.post(`${BACKEND}/e2e/document/${revScene.node_id}/command`, {
@@ -603,8 +621,23 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
         headers: { ...headers, 'If-Match': etag },
       })
       expect(restored.ok(), await restored.text()).toBe(true)
-      // Release delayed generation-0 outbox wakeup and generation-0 envelope into generation-1: must produce 0 writes in gen 1.
-      const staleWakeup = signedControl({ v: 1, type: 'wakeup', document_id: restScene.node_id, generation: 0, position: lateSeq })
+      const historical = await request.post(`${BACKEND}/e2e/document/${restScene.node_id}/verify/${lateReceipt}`, {
+        data: { mode: 'at_commit', actor_user: 1 },
+      })
+      expect(historical.ok(), await historical.text()).toBe(true)
+      const { result: marker } = await historical.json()
+      expect(marker).toMatchObject({ receipt_id: lateReceipt, to_seq: lateSeq })
+      expect(marker.generation).toBeLessThan((await journal(request, restScene.node_id)).generation)
+      let captured: { type: string, document_id: string, generation: number, position: number } | undefined
+      await expect.poll(async () => {
+        const relay = await request.post(`${BACKEND}/e2e/relay-control`)
+        expect(relay.ok(), await relay.text()).toBe(true)
+        const messages: NonNullable<typeof captured>[] = await relay.json()
+        captured = messages.find(message => message.type === 'wakeup' && message.document_id === marker.document_id
+          && message.generation === marker.generation && message.position === marker.to_seq)
+        return captured
+      }).toBeDefined()
+      const staleWakeup = signedControl(captured!)
       const staleWakeupRes = await request.post(`http://127.0.0.1:${mgmtB}/control`, { data: staleWakeup.raw, headers: staleWakeup.headers })
       expect(staleWakeupRes.ok()).toBe(true)
       expect(upstreamSocket !== null && (upstreamSocket as WebSocket).readyState === 1).toBe(true)
@@ -615,7 +648,7 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
       await expect(restPage.locator('[data-block-id="bank"]')).not.toContainText('!')
       expect((await journal(request, restScene.node_id)).head_seq).toBe(1)
       const histStatus = await (await request.get(`${BACKEND}/e2e/document/${restScene.node_id}/command/A42-late`)).json()
-      expect(histStatus).toMatchObject({ state: 'committed', receipt_id: lateReceipt, to_seq: lateSeq })
+      expect(histStatus).toMatchObject({ state: 'committed', receipt_id: lateReceipt, generation: marker.generation, to_seq: lateSeq })
       const staleVerify = await request.post(`${BACKEND}/e2e/document/${restScene.node_id}/verify/${lateReceipt}`, {
         data: { mode: 'current', hub_url: `http://127.0.0.1:${mgmtB}` },
       })
