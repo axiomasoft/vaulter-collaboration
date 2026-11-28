@@ -6,8 +6,8 @@ namespace Vaulter\Collaboration\Http\Controllers\Collaboration;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use JsonException;
 use Illuminate\Validation\ValidationException;
+use JsonException;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Exceptions\CollaborationUpdateTooLargeException;
