@@ -109,7 +109,8 @@ it('reports a committed command after the replay window and still expires an ope
     });
     $scope = new CommandActor(Actor::user(AccessTestHelpers::user())->ref(), null, 'test', 'writer', (string) $node->drive_id, (string) $node->getKey());
     $journal = app(CommandJournal::class);
-    $committed = $journal->register($scope, 'cmd-committed', (string) Str::uuid(), hash('sha256', 'committed'), 0, 1, 0, ['atomic_effects' => []]);
+    $proposal = (string) Str::uuid();
+    $committed = $journal->register($scope, 'cmd-committed', $proposal, hash('sha256', 'committed'), 0, 1, 0, ['atomic_effects' => []]);
     $open = $journal->register($scope, 'cmd-open', (string) Str::uuid(), hash('sha256', 'open'), 0, 1, 0, ['atomic_effects' => []]);
     $receipt = (string) Str::uuid();
     $commands = fn () => DB::table(app(DatabaseOptions::class)->table('collaboration_commands'));
@@ -129,6 +130,10 @@ it('reports a committed command after the replay window and still expires an ope
         ->and($status['receipt_id'])->toBe($receipt)
         ->and($status['generation'])->toBe(0)
         ->and($status['to_seq'])->toBe(4);
+    expect(fn () => $journal->register($scope, 'cmd-committed', $proposal, hash('sha256', 'committed'), 0, 1, 0, ['atomic_effects' => []]))
+        ->toThrow(RoomWriteConflict::class, 'key_expired');
+    expect(fn () => $journal->settle($committed['id'], $owner, 1, 0, 0, $committed['fingerprint'], [], []))
+        ->toThrow(RoomWriteConflict::class, 'key_expired');
     expect(fn () => $journal->status($scope, 'cmd-open'))->toThrow(RoomWriteConflict::class, 'key_expired');
 });
 
