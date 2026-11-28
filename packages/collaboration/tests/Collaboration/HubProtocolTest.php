@@ -150,6 +150,30 @@ it('includes the V2 checkpoint format in ownership and command log snapshots', f
     }
 });
 
+it('publishes checkpoint projection text with its boundary spaces', function (): void {
+    $node = Hub::document();
+    Hub::call('append', Hub::seedBody($node, 'seed-spaces'), Hub::token($node))->assertOk();
+    $lease = Compaction::leaseOf($node);
+    $text = ' hello ';
+
+    Hub::callV2('checkpoint', [
+        'document' => $lease->nodeId,
+        'generation' => 0,
+        'lease_token' => $lease->token,
+        'covered_from' => 0,
+        'covered_through' => 1,
+        'expected_checkpoint_version' => $lease->checkpointVersion,
+        'state' => base64_encode('seed-spaces'),
+        'content' => Hub::tiptap($text),
+        'protocol' => $lease->log->binding->protocol,
+        'state_format' => $lease->log->binding->stateFormat,
+        'schema_version' => $lease->log->binding->schemaVersion,
+        'type' => $lease->log->type,
+    ], token: null)->assertOk();
+
+    expect(Hub::aggregate($node)->payload?->content['content'][0]['content'][0]['text'] ?? null)->toBe($text);
+});
+
 it('publishes the projection the hub emits for a link, an image and a table in a checkpoint', function (): void {
     // Exactly what the hub projects (TiptapTransformer.fromYdoc): the link mark
     // carries every attribute @tiptap/extension-link declares, `title: null` included.
