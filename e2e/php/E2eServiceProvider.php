@@ -64,6 +64,8 @@ final class E2eServiceProvider extends ServiceProvider
             config([
                 'database.connections.sqlite.busy_timeout' => 5000,
                 'database.connections.sqlite.journal_mode' => 'WAL',
+                // Reserve the writer before reading: a deferred SQLite snapshot cannot upgrade after another worker commits.
+                'database.connections.sqlite.transaction_mode' => 'IMMEDIATE',
             ]);
         }
         // The strict stand can load the sibling Office packages to exercise the real SDK.
