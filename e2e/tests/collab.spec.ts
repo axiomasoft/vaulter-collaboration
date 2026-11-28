@@ -9,16 +9,18 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import * as Y from 'yjs'
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { append, leaseCompaction, load, publishCheckpoint } from '../../packages/hub/src/backend.js'
+import * as hubBackend from '../../packages/hub/src/backend.js'
+import { createStrictRooms } from '../../packages/hub/src/strict-rooms.js'
 import { compactLease } from '../../packages/hub/src/compaction.js'
 import { buildConfig } from '../../packages/hub/src/config.js'
-import { journalWriter, session } from '../../packages/hub/test/support/live.js'
+import { journalWriter, restore, session } from '../../packages/hub/test/support/live.js'
 
 // Живой Laravel-хост (минует Vite-прокси — это серверные вызовы из ранера).
 const BACKEND = process.env.VAULTER_BACKEND_URL ?? 'http://127.0.0.1:8000'
 const API = `${BACKEND}/api/vaulter/v1`
 const composeFile = fileURLToPath(new URL('../docker-compose.yml', import.meta.url))
 const run = promisify(execFile)
+const { append, leaseCompaction, load, publishCheckpoint } = hubBackend
 
 interface Scene {
   node_id: string
@@ -127,6 +129,59 @@ async function typeInto(page: Page, text: string): Promise<void> {
   const editor = editorOf(page)
   await editor.click()
   await page.keyboard.type(text)
+}
+
+async function compactPending(request: APIRequestContext, node: string, cli: string, secret: string) {
+  const drain = await request.post(`${BACKEND}/e2e/document/${node}/drain`)
+  expect(drain.status(), await drain.text()).toBe(204)
+  await run(process.execPath, [cli, 'compact', '--pending'], {
+    env: { ...process.env, NODE_ENV: 'development', VAULTER_LARAVEL_WEBHOOK_URL: API, VAULTER_COLLAB_WEBHOOK_SECRET: secret },
+  })
+}
+
+async function restoreBeforeSettle(request: APIRequestContext, cli: string, secret: string) {
+  const scene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
+  const writer = await session(BACKEND, scene.node_id, 1)
+  const config = buildConfig({ VAULTER_BACKEND_URL: BACKEND, VAULTER_COLLAB_WEBHOOK_SECRET: secret })
+  const credentials = { token: writer.token, room: writer.options.room }
+  const auth = await hubBackend.authenticate({ ...credentials, strictCapable: true }, { config })
+  expect(auth).toMatchObject({ allowed: true, profile: 'strict' })
+  const log = await load(credentials, { config })
+  const rooms = createStrictRooms({
+    enabled: true, conf: config, backendOptions: { config }, log: console,
+    backend: {
+      ...hubBackend,
+      async settleCommand(...args: Parameters<typeof hubBackend.settleCommand>) {
+        const [body] = args
+        if (body.kind !== 'commit') return hubBackend.settleCommand(...args)
+        // The room holds the fence and has prepared the actual update. Restore before that update reaches PHP.
+        expect(body.updates).toHaveLength(1)
+        await restore(BACKEND, scene.node_id, scene.first_revision_id, scene.owner_user)
+        const result = await hubBackend.settleCommand(...args)
+        expect(result).toMatchObject({ state: 'rejected', rejection_code: 'generation_changed', receipt_id: null })
+        return result
+      },
+    },
+  })
+  const doc = new Y.Doc()
+  try {
+    const room = await rooms.open(log, doc, {})
+    // The seed is a durable write. Publish it before requesting the restore.
+    await compactPending(request, scene.node_id, cli, secret)
+    const url = `${BACKEND}/e2e/document/${scene.node_id}/command`
+    const registered = await request.post(url, { data: { command: 'A42-gen-rest', position: room.seq.appliedSeq } })
+    expect(await registered.json()).toMatchObject({ state: 'running', generation: writer.generation })
+    await room.process()
+    const status = await request.get(`${url}/A42-gen-rest`)
+    expect(await status.json()).toMatchObject({ state: 'rejected', rejection_code: 'generation_changed', receipt_id: null })
+    const current = await journal(request, scene.node_id)
+    expect(current.generation).toBe(writer.generation + 1)
+    expect(current.head_seq ?? 0).toBe(0)
+    expect(current.receipts).toEqual([])
+  } finally {
+    await rooms.stop()
+    doc.destroy()
+  }
 }
 
 // The strict stand uses its own ports and runs this scenario with a fresh PHP/PostgreSQL
@@ -488,22 +543,7 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
       expect(afterReadRevoke.status()).toBe(404)
 
       // 4. generation_restored (restore before final settle -> 0 writes in new gen) & late_delivery_after_restore
-      const genRestScene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
-      await session(BACKEND, genRestScene.node_id, 1)
-      const genRestCmd = await request.post(`${BACKEND}/e2e/document/${genRestScene.node_id}/command`, {
-        data: { command: 'A42-gen-rest', position: 0 },
-      })
-      expect(genRestCmd.ok()).toBe(true)
-      const genRestHeaders = { 'X-E2E-User': String(genRestScene.owner_user), Accept: 'application/json' }
-      const genRestContent = await request.get(`${API}/documents/${genRestScene.node_id}/content`, { headers: genRestHeaders })
-      const genRestEtag = genRestContent.headers().etag!
-      const genRestored = await request.post(`${API}/documents/${genRestScene.node_id}/revisions/${genRestScene.first_revision_id}/restore`, {
-        headers: { ...genRestHeaders, 'If-Match': genRestEtag },
-      })
-      expect(genRestored.ok()).toBe(true)
-      const genRestJournal = await journal(request, genRestScene.node_id)
-      expect(genRestJournal.generation).toBeGreaterThanOrEqual(1)
-      expect(genRestJournal.head_seq ?? 0).toBe(0)
+      await restoreBeforeSettle(request, cli, secret)
 
       const restScene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
       const restPage = await ctxB.newPage()
@@ -551,14 +591,7 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
         lateSeq = s?.to_seq ?? 0
         return s?.state
       }).toBe('committed')
-      expect((await request.post(`${BACKEND}/e2e/document/${restScene.node_id}/drain`)).status()).toBe(204)
-      const { execFileSync } = await import('node:child_process')
-      execFileSync(process.execPath, [cli, 'compact', '--pending'], {
-        env: {
-          ...process.env, NODE_ENV: 'development',
-          VAULTER_LARAVEL_WEBHOOK_URL: API, VAULTER_COLLAB_WEBHOOK_SECRET: secret,
-        },
-      })
+      await compactPending(request, restScene.node_id, cli, secret)
       const headers = { 'X-E2E-User': String(restScene.owner_user), Accept: 'application/json' }
       const content = await request.get(`${API}/documents/${restScene.node_id}/content`, { headers })
       const etag = content.headers().etag!
