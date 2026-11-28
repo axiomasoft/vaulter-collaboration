@@ -41,6 +41,38 @@ describe('openCollaborationTransport', () => {
     expect(destroy).toHaveBeenCalledOnce()
   })
 
+  it('moves the local caret onto the bound Yjs client id', () => {
+    const provider = fakeProvider()
+    const doc = new YDoc()
+    const states = new Map<number, Record<string, unknown>>()
+    const awareness = {
+      clientID: doc.clientID,
+      states,
+      getStates: () => states,
+      getLocalState: () => states.get(awareness.clientID) ?? null,
+      setLocalState: (state: Record<string, unknown> | null) => {
+        if (state === null) states.delete(awareness.clientID)
+        else states.set(awareness.clientID, state)
+      },
+      on: vi.fn(),
+      off: vi.fn(),
+    }
+    const previous = doc.clientID
+    states.set(previous, { cursor: { anchor: 4, head: 4 } })
+    provider.handle.awareness = awareness
+    const handle = openCollaborationTransport(hocuspocusSession({
+      options: { room: 'vaulter.documents.7.42.0', drive_id: '7', writer_binding: true },
+    }), { doc, createHocuspocusProvider: () => provider.handle })
+    const id = 0x80000034
+    provider.say({ t: 'binding', profile: 'strict', client_id: id })
+
+    expect(doc.clientID).toBe(id)
+    expect(awareness.clientID).toBe(id)
+    expect(states.has(previous)).toBe(false)
+    expect(states.get(id)).toEqual({ cursor: { anchor: 4, head: 4 } })
+    handle.destroy()
+  })
+
   it('is read-only for a ro session', () => {
     const factory = vi.fn().mockReturnValue({ awareness: null, destroy: vi.fn() })
     const handle = openCollaborationTransport(hocuspocusSession({ mode: 'read' }), {

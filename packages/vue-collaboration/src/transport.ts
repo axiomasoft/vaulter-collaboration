@@ -51,6 +51,11 @@ export interface AwarenessLike {
   getStates: () => Map<number, Record<string, unknown>>
   on: (event: 'change' | 'update', handler: () => void) => void
   off: (event: 'change' | 'update', handler: () => void) => void
+  /** Yjs copies `doc.clientID` once. Present when the transport owns that copy. */
+  clientID?: number
+  states?: Map<number, Record<string, unknown>>
+  getLocalState?: () => Record<string, unknown> | null
+  setLocalState?: (state: Record<string, unknown> | null) => void
 }
 
 /**
@@ -241,6 +246,16 @@ function defaultHocuspocusProvider(args: {
   }
 }
 
+function retargetAwareness(awareness: AwarenessLike | null | undefined, clientId: number): void {
+  if (!awareness || awareness.clientID === undefined || awareness.clientID === clientId) {
+    return
+  }
+  const local = awareness.getLocalState?.() ?? null
+  awareness.states?.delete(awareness.clientID)
+  awareness.clientID = clientId
+  awareness.setLocalState?.(local)
+}
+
 function collaboratorsFrom(awareness: AwarenessLike | null | undefined): Collaborator[] {
   if (!awareness) {
     return []
@@ -297,6 +312,7 @@ export function openCollaborationTransport(
       && (binding.clientId === clientId || (binding.clientId === null && !options.doc.store.clients.has(options.doc.clientID)))) {
       options.doc.clientID = clientId
       binding.clientId = clientId
+      retargetAwareness(handle.awareness, clientId)
       negotiated = true
     } else {
       negotiated = message.profile === 'standard' && binding.clientId === null
