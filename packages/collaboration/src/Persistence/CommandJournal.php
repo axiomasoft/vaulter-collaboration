@@ -133,7 +133,14 @@ final readonly class CommandJournal
             $this->authorize($scope);
             $row = $this->scope($scope)->where('command_id', $key)->first();
 
-            return $row === null ? null : $this->replay($row);
+            if ($row === null) {
+                return null;
+            }
+            if ($row->state === 'committed' && is_string($row->receipt_id) && $row->receipt_id !== '') {
+                return $this->result($row);
+            }
+
+            return $this->replay($row);
         });
     }
 
