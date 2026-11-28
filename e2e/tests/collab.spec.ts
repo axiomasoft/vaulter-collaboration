@@ -204,9 +204,13 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
       const before = await journal(request, node)
 
       const proposal = randomUUID()
-      const registered = await Promise.all([1, 2].map(() => request.post(commandUrl, { data: { proposal, position: before.head_seq } })))
-      expect(registered.every(reply => reply.ok())).toBe(true)
-      const [firstId, secondId] = await Promise.all(registered.map(async reply => (await reply.json()).id))
+      const register = async () => {
+        const response = await request.post(commandUrl, { data: { proposal, position: before.head_seq } })
+        expect(response.status(), await response.text()).toBe(200)
+        return (await response.json()).id
+      }
+      const [firstId, secondId] = await Promise.all([register(), register()])
+      expect(firstId).toEqual(expect.any(String))
       expect(secondId).toBe(firstId)
       await expect.poll(() => existsSync(join(directory, 'commit-answered'))).toBe(true)
       const accepted = JSON.parse(await readFile(join(directory, 'commit-answered'), 'utf8'))
