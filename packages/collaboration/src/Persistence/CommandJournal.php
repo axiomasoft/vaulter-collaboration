@@ -274,8 +274,12 @@ final readonly class CommandJournal
         // Each target gets its own transaction so discovery never holds locks from multiple documents.
         return $this->db->transaction(function () use ($document, $generation): bool {
             $doc = $this->state->lockByDocumentId($document);
+            $rejection = 'resource_unavailable';
             if ($doc !== null && !$doc->trashed && $doc->driveStatus === DriveStatus::Active) {
-                return true;
+                if ($doc->generation === $generation) {
+                    return true;
+                }
+                $rejection = 'generation_changed';
             }
 
             $commands = $this->tables->rows('collaboration_commands', $document, $generation)->where('state', 'running');
@@ -283,7 +287,7 @@ final readonly class CommandJournal
             $now = $this->tables->timestamp($this->tables->leaseClock());
             foreach ($rows as $row) {
                 (clone $commands)->where('id', $row->id)->update([
-                    'state' => 'rejected', 'rejection_code' => 'resource_unavailable', 'finalized_at' => $now,
+                    'state' => 'rejected', 'rejection_code' => $rejection, 'finalized_at' => $now,
                     'intent' => self::redactOperation($row),
                 ]);
             }

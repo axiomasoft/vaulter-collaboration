@@ -165,6 +165,32 @@ it('rejects a full discovery batch of trashed documents and finds the next healt
         ->and($journal->targets())->toBe([$target]);
 });
 
+it('discovers the current generation behind a full batch of abandoned generations', function (): void {
+    Hub::configure();
+    $node = Hub::document();
+    $document = Hub::aggregate($node);
+    $db = app(VaulterDatabase::class);
+    $journal = app(CommandJournal::class);
+    $scope = new CommandActor(Actor::user(AccessTestHelpers::user())->ref(), null, 'test', 'writer', (string) $node->drive_id, (string) $node->getKey());
+
+    for ($generation = 0; $generation <= 16; $generation++) {
+        // A generation can change while collaboration's document event sink is offline.
+        $db->transaction(function () use ($node, $document, $generation): void {
+            $document->forceFill(['write_mode' => 'journal', 'collab_epoch' => $generation])->save();
+            app(RoomOwnership::class)->selectProfile(app(CollaborativeState::class)->lock($node->getKey()), strict: true);
+        });
+        $journal->register($scope, 'cmd-'.$generation, (string) Str::uuid(), hash('sha256', 'intent'), $generation, 1, 0, ['atomic_effects' => []]);
+    }
+
+    $target = ['document' => (string) $document->getKey(), 'generation' => 16];
+    expect($journal->targets())->toBe([$target])
+        ->and($journal->targets())->toBe([$target])
+        ->and($journal->status($scope, 'cmd-16'))->toMatchArray(['state' => 'running']);
+    for ($generation = 0; $generation < 16; $generation++) {
+        expect($journal->status($scope, 'cmd-'.$generation))->toMatchArray(['state' => 'rejected', 'rejection_code' => 'generation_changed']);
+    }
+});
+
 it('captures per-command traceparent independently and preserves idempotent fingerprint', function (): void {
     Hub::configure();
     $node = Hub::document();
