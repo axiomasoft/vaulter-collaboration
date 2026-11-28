@@ -53,7 +53,7 @@ export interface AwarenessLike {
   off: (event: 'change' | 'update', handler: () => void) => void
   /** Yjs copies `doc.clientID` once. Present when the transport owns that copy. */
   clientID?: number
-  states?: Map<number, Record<string, unknown>>
+  meta?: Map<number, { clock: number; lastUpdated: number }>
   getLocalState?: () => Record<string, unknown> | null
   setLocalState?: (state: Record<string, unknown> | null) => void
 }
@@ -247,13 +247,17 @@ function defaultHocuspocusProvider(args: {
 }
 
 function retargetAwareness(awareness: AwarenessLike | null | undefined, clientId: number): void {
-  if (!awareness || awareness.clientID === undefined || awareness.clientID === clientId) {
+  if (!awareness?.getLocalState || !awareness.setLocalState || awareness.clientID === undefined || awareness.clientID === clientId) {
     return
   }
-  const local = awareness.getLocalState?.() ?? null
-  awareness.states?.delete(awareness.clientID)
+  const local = awareness.getLocalState()
+  if (local !== null) awareness.setLocalState(null)
   awareness.clientID = clientId
-  awareness.setLocalState?.(local)
+  // Peers ignore a first non-null state at clock zero. Retain any clock already observed for this ID.
+  if (awareness.meta && !awareness.meta.has(clientId)) {
+    awareness.meta.set(clientId, { clock: 0, lastUpdated: Date.now() })
+  }
+  if (local !== null) awareness.setLocalState(local)
 }
 
 function collaboratorsFrom(awareness: AwarenessLike | null | undefined): Collaborator[] {
