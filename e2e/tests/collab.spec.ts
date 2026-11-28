@@ -828,14 +828,19 @@ test('replays a committed edit whose ACK was lost with the same receipt and one 
   page, browser, request, baseURL,
 }) => {
   const { node_id: node } = await setupScene(request)
-  let discardAck = true
-  let dropped = 0
+  let discardAck = false
+  let discardedAck: string | undefined
+  const deliveredAcks: string[] = []
   await page.routeWebSocket((url) => url.searchParams.get('protocol') === '2', (socket) => {
     const server = socket.connectToServer()
     server.onMessage((message) => {
-      if (discardAck && message.toString().includes('"t":"ack"')) {
-        dropped++
-        return
+      const frame = message.toString()
+      if (frame.includes('"t":"ack"')) {
+        if (discardAck) {
+          discardedAck = frame
+          return
+        }
+        deliveredAcks.push(frame)
       }
       socket.send(message)
     })
@@ -845,16 +850,27 @@ test('replays a committed edit whose ACK was lost with the same receipt and one 
   const marker = 'LOST-ACK-PARAGRAPH'
   await editorOf(page).press('End')
   await editorOf(page).press('Enter')
+  // Let the seed and paragraph break reach a checkpoint before withholding the ACK for the text.
+  await expect.poll(async () => (await journal(request, node)).checkpoint_seq).toBe(2)
+  discardAck = true
   await page.keyboard.insertText(marker)
-  await expect.poll(() => dropped).toBeGreaterThan(0)
+  await expect.poll(() => discardedAck).toBeDefined()
   await expect(page.getByTestId('save-status')).toHaveText('pending')
-  // The checkpoint materializes the whole paragraph, proving the backend got the edit before reconnect.
+  const committed = await journal(request, node)
+  expect(committed).toMatchObject({ checkpoint_seq: 2, head_seq: 3, pending_through_seq: 3 })
+  const receipt = committed.receipts.find(row => row.seq === committed.head_seq)
+  expect(receipt).toBeDefined()
+  expect(discardedAck).toContain(receipt!.update_id)
+  // A single pending text update does not meet the two-update compaction threshold.
+  const drain = await request.post(`${BACKEND}/e2e/document/${node}/drain`)
+  expect(drain.status(), await drain.text()).toBe(204)
   await expect.poll(async () => (await (await request.get(`${BACKEND}/e2e/document/${node}`)).text()).includes(marker))
     .toBe(true)
-  const committed = await journal(request, node)
+  await killHub()
   discardAck = false
-  await restartHub()
+  await startHub()
   await expect(page.getByTestId('save-status')).toHaveText('saved')
+  expect(deliveredAcks.some(frame => frame.includes(receipt!.update_id))).toBe(true)
   expect((await journal(request, node)).receipts).toEqual(committed.receipts)
 
   const independent = await browser.newContext()
