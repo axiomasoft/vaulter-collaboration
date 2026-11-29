@@ -18,6 +18,7 @@ use Vaulter\Collaboration\Http\Middleware\ResolveCollaborationCall;
 use Vaulter\Collaboration\Http\Support\HubProtocol;
 use Vaulter\Collaboration\Persistence\AppendResult;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
+use Vaulter\Collaboration\Revocation\PermissionVersion;
 
 /**
  * Protocol 2 append: one Yjs update of the room's generation into the document's log. Body `{room, generation,
@@ -39,17 +40,19 @@ final readonly class HubAppendController
     {
         HubProtocol::require($request);
         $call = ResolveCollaborationCall::call($request);
+        $fencedPv = HubProtocol::permissionsVersion($request);
         $update = $this->envelope($request);
         $room = $this->hub->open($call, $request->input('room'));
+        $this->hub->assertFreshPermissionsVersion($call, $fencedPv);
 
         // The rights were checked above whatever the token's permission versions; a stale token tells the hub to renew.
         $strict = $request->hasAny(['owner_id', 'owner_fence', 'base_seq', 'client_session_id', 'bound_client_id', 'receipt_only']);
-        $result = $strict ? $this->appendFenced($request, $call, $update) : $this->hub->append($room, $call, $update);
+        $result = $strict ? $this->appendFenced($request, $call, $update, $fencedPv) : $this->hub->append($room, $call, $update, $fencedPv);
 
         return HubProtocol::mark(new JsonResponse([...$result->ack(), 'permissions_stale' => $room->permissionsStale]));
     }
 
-    private function appendFenced(Request $request, CollaborationCall $call, UpdateEnvelope $update): AppendResult
+    private function appendFenced(Request $request, CollaborationCall $call, UpdateEnvelope $update, ?PermissionVersion $fencedPv = null): AppendResult
     {
         $owner = $request->input('owner_id');
         $fence = $request->input('owner_fence');
@@ -64,7 +67,7 @@ final readonly class HubAppendController
             throw ValidationException::withMessages(['owner_fence' => ['Invalid owner fence, base position or browser binding.']]);
         }
 
-        return $this->hub->appendFenced($call, $update, strtolower($owner), $fence, $base, $session, $clientId, $receiptOnly);
+        return $this->hub->appendFenced($call, $update, strtolower($owner), $fence, $base, $session, $clientId, $receiptOnly, $fencedPv);
     }
 
     private function envelope(Request $request): UpdateEnvelope

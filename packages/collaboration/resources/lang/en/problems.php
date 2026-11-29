@@ -19,6 +19,10 @@ return [
         'title' => 'Collaboration epoch mismatch',
         'detail' => 'The collaboration session is out of date.',
     ],
+    'collaboration_permissions_stale' => [
+        'title' => 'Collaboration permissions stale',
+        'detail' => 'Effective permissions changed since the presented permission version tuple was issued.',
+    ],
     'collaboration_protocol_mismatch' => [
         'title' => 'Collaboration protocol mismatch',
         'detail' => 'The collaboration hub and the server speak different protocol versions.',

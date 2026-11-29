@@ -48,7 +48,7 @@ it('renews a session whose rights still hold with a new exp from now, a new jti 
         ->and($claims['exp'])->toBeGreaterThan($oldClaims['exp'])
         ->and($claims['jti'])->not->toBe($oldClaims['jti'])
         ->and($response->json('jti'))->toBe($claims['jti'])
-        ->and($claims['permissions_version'])->toBe(Revocation::versions($this->node)->toClaim())
+        ->and($claims['permissions_version'])->toBe(Revocation::versions($this->node, actorId: 1)->toClaim())
         ->and($claims['permissions_version']['drive'])->toBeGreaterThan($oldClaims['permissions_version']['drive'])
         ->and(Revocation::claims($old)['exp'])->toBe($oldClaims['exp']);
 });

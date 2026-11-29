@@ -23,6 +23,7 @@ enum CollaborationErrorCode: string implements ErrorCode
     case ProtocolMismatch = 'collaboration.protocol_mismatch';
     case Draining = 'collaboration.draining';
     case RoomConflict = 'collaboration.room_conflict';
+    case PermissionsStale = 'collaboration.permissions_stale';
 
     #[Override]
     public function value(): string

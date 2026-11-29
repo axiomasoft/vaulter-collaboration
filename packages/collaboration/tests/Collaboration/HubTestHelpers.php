@@ -25,6 +25,7 @@ use Vaulter\Drive\Models\Node;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Testing\Drive\DriveTestHelpers;
 use Vaulter\Testing\Fixtures\TestUser;
+use Vaulter\ValueObjects\Access\ActorRef;
 
 /**
  * The hub's side of the protocol for tests: room tokens shaped exactly like
@@ -124,7 +125,11 @@ final class HubTestHelpers
                 'generation' => $epoch,
                 'schema_version' => 1,
                 'scope' => $mode === 'rw' ? CollaborationCall::SCOPE_WRITE : CollaborationCall::SCOPE_READ,
-                'permissions_version' => app(PermissionVersions::class)->current((string) $node->drive_id)->toClaim(),
+                'permissions_version' => app(PermissionVersions::class)->current(
+                    (string) $node->drive_id,
+                    $node->getKey(),
+                    new ActorRef(type: (new TestUser)->getMorphClass(), id: (string) $actorId),
+                )->toClaim(),
                 'room' => self::room($node, $epoch),
                 'iat' => now()->getTimestamp(),
                 'nbf' => now()->getTimestamp(),

@@ -31,7 +31,7 @@
         "axiomasoft/vaulter-drive": "self.version",
         "firebase/php-jwt": "^7.0",
         "open-telemetry/sdk": "^1.16.1",
-        "php": ">=8.4 <8.6"
+        "php": ">=8.4 <8.7"
     },
     "require-dev": {
         "opis/json-schema": "^2.4",
@@ -42,7 +42,7 @@
         "orchestra/testbench": "^11.3",
         "pestphp/pest": "^5.2",
         "pestphp/pest-plugin-type-coverage": "^5.1",
-        "phpstan/phpstan": "^2.3.6",
+        "phpstan/phpstan": "^2.3",
         "spaze/phpstan-disallowed-calls": "^4.15.1",
         "laravel/sanctum": "^4.0"
     },

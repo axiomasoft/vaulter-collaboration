@@ -44,19 +44,19 @@
             "options": {
                 "symlink": false,
                 "versions": {
-                    "axiomasoft/packman": "0.1.1",
-                    "axiomasoft/packman-devtools": "0.1.1",
-                    "axiomasoft/packman-filament": "0.1.1",
-                    "axiomasoft/packman-panels": "0.1.1",
-                    "axiomasoft/packman-plugins": "0.1.1",
-                    "axiomasoft/packman-schema": "0.1.1",
-                    "axiomasoft/packman-testkit": "0.1.1"
+                    "axiomasoft/packman": "0.1.2",
+                    "axiomasoft/packman-devtools": "0.1.2",
+                    "axiomasoft/packman-filament": "0.1.2",
+                    "axiomasoft/packman-panels": "0.1.2",
+                    "axiomasoft/packman-plugins": "0.1.2",
+                    "axiomasoft/packman-schema": "0.1.2",
+                    "axiomasoft/packman-testkit": "0.1.2"
                 }
             }
         }
     ],
     "require": {
-        "php": ">=8.4 <8.6",
+        "php": ">=8.4 <8.7",
         "axiomasoft/vaulter-collaboration": "^1.0",
         "axiomasoft/vaulter-core": "^1.0",
         "axiomasoft/vaulter-documents": "^1.0",
@@ -74,7 +74,7 @@
         "orchestra/testbench": "^11.3",
         "pestphp/pest": "^5.2",
         "pestphp/pest-plugin-type-coverage": "^5.1",
-        "phpstan/phpstan": "^2.3.6",
+        "phpstan/phpstan": "^2.3",
         "phpstan/phpstan-strict-rules": "^2.0.12",
         "rector/rector": "^2.6 <2.9",
         "spaze/phpstan-disallowed-calls": "^4.15.1",

@@ -106,7 +106,7 @@ final readonly class CommandJournal
             $id = (string) Str::uuid7();
             $this->table()->insert([
                 'id' => $id,
-                'tenant_id' => (int) $scope->tenant,
+                'tenant_id' => $scope->tenant,
                 'project_scope' => $scope->project,
                 'effective_subject' => $scope->subject,
                 'resource_id' => Identity::key($scope->resourceId),
@@ -154,7 +154,7 @@ final readonly class CommandJournal
         string $proposal,
         string $digest,
     ): ?array {
-        if (!ctype_digit($tenant)) {
+        if ($tenant === '' || strlen($tenant) > 64) {
             return null;
         }
         $row = $this->table()->useWritePdo()->where([
@@ -514,7 +514,7 @@ final readonly class CommandJournal
     private function scope(CommandActor $scope): Builder
     {
         return $this->table()->where([
-            'tenant_id' => (int) $scope->tenant, 'project_scope' => $scope->project, 'effective_subject' => $scope->subject,
+            'tenant_id' => $scope->tenant, 'project_scope' => $scope->project, 'effective_subject' => $scope->subject,
             'resource_id' => Identity::key($scope->resourceId),
         ]);
     }

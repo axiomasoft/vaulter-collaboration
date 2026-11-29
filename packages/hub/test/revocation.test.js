@@ -367,3 +367,32 @@ test('a revoked writer\'s next message closes it again and is refused before Hoc
   )
   assert.equal(room.document.getText('t').toString(), 'checkpoint')
 })
+
+test('hooks.afterLoadDocument closes a connection revoked between onAuthenticate and load finish', async () => {
+  const { createHooks } = await import('../src/index.js')
+  const { roomClaims, token } = await import('./support/revocation.js')
+  const recheckMock = []
+  const backend = {
+    async authenticate() { return { allowed: true, mode: 'rw' } },
+    async recheck(payload) {
+      recheckMock.push(payload)
+      return { ok: true, results: [{ id: payload.connections[0].id, access: 'none', reason: 'revoked' }] }
+    },
+  }
+  const hooks = createHooks({ backend })
+  const exp = Math.floor(Date.now() / 1000) + 300
+  const jwt = token({ ...roomClaims({ drive: '1', document: '42', sub: 'u1', exp, scope: 'write', jti: 'j-after-load' }), iss: 'https://vaulter.test', aud: 'vaulter-collaboration-hub', protocol: 'yjs/2', iat: exp - 300, nbf: exp - 300 })
+  const closes = []
+  const connection = { close: (arg) => closes.push(arg), webSocket: { close: (code, reason) => closes.push({ code, reason }) } }
+  const context = await hooks.onAuthenticate({ token: jwt, documentName: 'vaulter.documents.1.42.0', connection, connectionConfig: {} })
+
+  // A node revocation control message arrives while onLoadDocument runs.
+  hooks.revocation.registry.noteControl('1', { nodeId: '42', scope: 'node' })
+
+  await assert.rejects(
+    hooks.afterLoadDocument({ context, documentName: 'vaulter.documents.1.42.0', connection }),
+    /forbidden/,
+  )
+  assert.equal(recheckMock.length, 1)
+  assert.deepEqual(closes[0], { code: 4403, reason: 'forbidden' })
+})
