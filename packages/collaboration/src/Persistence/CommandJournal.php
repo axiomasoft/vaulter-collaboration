@@ -137,6 +137,56 @@ final readonly class CommandJournal
         });
     }
 
+    /**
+     * Internal receipt lookup for a previously verified Office owner route.
+     * Reads terminal metadata without resolving an actor or loading command content.
+     *
+     * @return array{state: string, receipt_id: ?string, rejection_code: ?string, generation: int, to_seq: ?int, finalized_at: string}|null
+     */
+    public function officeSettlement(
+        string $tenant,
+        string $project,
+        string $subject,
+        string $resource,
+        string $document,
+        int $generation,
+        string $command,
+        string $proposal,
+        string $digest,
+    ): ?array {
+        if (!ctype_digit($tenant)) {
+            return null;
+        }
+        /** @var (stdClass&object{state:string, receipt_id:?string, rejection_code:?string, generation:mixed, to_seq:mixed, finalized_at:?string, proposal_digest:mixed})|null $row */
+        $row = $this->table()->useWritePdo()->where([
+            'tenant_id' => $tenant,
+            'project_scope' => $project,
+            'effective_subject' => $subject,
+            'resource_id' => $resource,
+            'document_id' => $document,
+            'generation' => $generation,
+            'command_id' => $command,
+            'proposal_id' => $proposal,
+        ])->whereIn('state', ['committed', 'rejected'])
+            ->first(['state', 'receipt_id', 'rejection_code', 'generation', 'to_seq', 'finalized_at', 'proposal_digest']);
+        $storedDigest = $row->proposal_digest ?? null;
+        if (is_resource($storedDigest)) {
+            $storedDigest = stream_get_contents($storedDigest);
+        }
+        if ($row === null || !is_string($row->finalized_at) || !is_string($storedDigest) || !hash_equals($digest, bin2hex($storedDigest))) {
+            return null;
+        }
+
+        return [
+            'state' => $row->state,
+            'receipt_id' => $row->receipt_id,
+            'rejection_code' => $row->rejection_code,
+            'generation' => LogTables::int($row->generation),
+            'to_seq' => $row->to_seq === null ? null : LogTables::int($row->to_seq),
+            'finalized_at' => $row->finalized_at,
+        ];
+    }
+
     /** @return array<string, mixed>|null */
     public function status(CommandActor $scope, string $key): ?array
     {
