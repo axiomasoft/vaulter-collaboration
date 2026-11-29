@@ -116,9 +116,9 @@ final readonly class HubCommandController
             $this->rooms->assertOwner($doc, $owner, $fence);
 
             $command = $this->journal->next($doc);
-            if (is_array($command['intent']['preconditions'] ?? null)) {
+            if (is_array($command) && is_array($command['intent'] ?? null) && is_array($command['intent']['preconditions'] ?? null)) {
                 foreach ($command['intent']['preconditions'] as &$condition) {
-                    if (!is_array($condition['expected_block']['content'] ?? null)) {
+                    if (!is_array($condition) || !is_array($condition['expected_block'] ?? null) || !is_array($condition['expected_block']['content'] ?? null)) {
                         continue;
                     }
                     // Older Office intents store canonical mark signatures in the block identity.

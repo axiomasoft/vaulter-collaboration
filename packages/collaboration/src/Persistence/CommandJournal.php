@@ -157,7 +157,6 @@ final readonly class CommandJournal
         if (!ctype_digit($tenant)) {
             return null;
         }
-        /** @var (stdClass&object{state:string, receipt_id:?string, rejection_code:?string, generation:mixed, to_seq:mixed, finalized_at:?string, proposal_digest:mixed})|null $row */
         $row = $this->table()->useWritePdo()->where([
             'tenant_id' => $tenant,
             'project_scope' => $project,
@@ -173,7 +172,7 @@ final readonly class CommandJournal
         if (is_resource($storedDigest)) {
             $storedDigest = stream_get_contents($storedDigest);
         }
-        if ($row === null || !is_string($row->finalized_at) || !is_string($storedDigest) || !hash_equals($digest, bin2hex($storedDigest))) {
+        if ($row === null || !is_string($row->state) || ($row->receipt_id !== null && !is_string($row->receipt_id)) || ($row->rejection_code !== null && !is_string($row->rejection_code)) || !is_string($row->finalized_at) || !is_string($storedDigest) || !hash_equals($digest, bin2hex($storedDigest))) {
             return null;
         }
 
