@@ -56,10 +56,12 @@ final readonly class CommandJournal
     ) {}
 
     /**
+     * When requested by the Office owner, keep stale approvals as terminal outcomes for status and replay.
+     *
      * @param  array<string, mixed> $intent
      * @return array<string, mixed>
      */
-    public function register(CommandActor $scope, string $key, string $proposal, string $digest, int $generation, int $schema, int $readPosition, array $intent, ?string $traceparent = null): array
+    public function register(CommandActor $scope, string $key, string $proposal, string $digest, int $generation, int $schema, int $readPosition, array $intent, ?string $traceparent = null, bool $recordStaleIntent = false): array
     {
         if ($key === '' || strlen($key) > 255 || !Str::isUuid($proposal) || preg_match('/\A[0-9a-f]{64}\z/', $digest) !== 1
             || $generation < 0 || $schema < 1 || $readPosition < 0) {
@@ -68,7 +70,7 @@ final readonly class CommandJournal
         $fingerprint = hash('sha256', json_encode(self::canonical([$proposal, $digest, $generation, $schema, $readPosition, $intent]), JSON_THROW_ON_ERROR));
         $capturedTraceparent = $this->resolveTraceparent($traceparent);
 
-        return $this->db->transaction(function () use ($scope, $key, $proposal, $digest, $generation, $schema, $readPosition, $intent, $fingerprint, $capturedTraceparent): array {
+        return $this->db->transaction(function () use ($scope, $key, $proposal, $digest, $generation, $schema, $readPosition, $intent, $fingerprint, $capturedTraceparent, $recordStaleIntent): array {
             $doc = $this->state->lock($scope->resourceId);
             $writable = $this->authorize($scope);
             $existing = $this->scope($scope)->where('command_id', $key)->lockForUpdate()->first();
@@ -82,16 +84,23 @@ final readonly class CommandJournal
             if (!$writable) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
-            $this->rooms->assertGeneration($doc, $generation);
-            if ($doc->schemaVersion !== $schema) {
-                throw new RoomWriteConflict('schema_changed');
+            $rejection = match (true) {
+                $doc->generation !== $generation => 'generation_changed',
+                $doc->schemaVersion !== $schema => 'schema_changed',
+                default => null,
+            };
+            if ($rejection !== null && !$recordStaleIntent) {
+                $this->rooms->assertGeneration($doc, $generation);
+                throw new RoomWriteConflict($rejection);
             }
-            if ($this->options->strictProfile() && $this->rooms->head($doc) === null) {
-                $this->rooms->selectProfile($doc, strict: true);
-            }
-            $head = $this->rooms->strictHead($doc);
-            if ($head->headSeq < $readPosition) {
-                throw new RoomWriteConflict('projection_behind');
+            if ($rejection === null) {
+                if ($this->options->strictProfile() && $this->rooms->head($doc) === null) {
+                    $this->rooms->selectProfile($doc, strict: true);
+                }
+                $head = $this->rooms->strictHead($doc);
+                if ($head->headSeq < $readPosition) {
+                    throw new RoomWriteConflict('projection_behind');
+                }
             }
             $now = $this->tables->leaseClock();
             $id = (string) Str::uuid7();
@@ -115,11 +124,14 @@ final readonly class CommandJournal
                     'drive_id' => $scope->driveId,
                     'tenant' => $scope->tenant,
                     'traceparent' => $capturedTraceparent,
-                    'operation' => (object) $intent,
-                ], JSON_THROW_ON_ERROR),
+                ] + ($rejection === null ? ['operation' => (object) $intent] : []), JSON_THROW_ON_ERROR),
                 'registered_at' => $this->tables->timestamp($now),
                 'replay_until' => $this->tables->timestamp($now->copy()->addDay()),
-            ]);
+            ] + ($rejection === null ? [] : [
+                'state' => 'rejected',
+                'rejection_code' => $rejection,
+                'finalized_at' => $this->tables->timestamp($now),
+            ]));
 
             return $this->result($this->row($id));
         });

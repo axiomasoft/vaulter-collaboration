@@ -8,9 +8,10 @@ import vue from '@vitejs/plugin-vue'
 // из исходников пакета — тестируем то, что реально шипается, без шага сборки.
 const backend = process.env.VAULTER_BACKEND_URL ?? 'http://127.0.0.1:8000'
 const port = Number(process.env.VAULTER_E2E_VITE_PORT ?? 5273)
-const localVue = fileURLToPath(new URL('../../vaulter/packages/vue/src/index.ts', import.meta.url))
+const localVue = process.env.VAULTER_E2E_VUE_ENTRY ?? fileURLToPath(new URL('../../vaulter/packages/vue/src/index.ts', import.meta.url))
 
 export default defineConfig({
+  base: './',
   plugins: [vue()],
   resolve: {
     alias: {
@@ -18,7 +19,7 @@ export default defineConfig({
       '@vaulter/vue-collaboration': fileURLToPath(new URL('../packages/vue-collaboration/src/index.ts', import.meta.url)),
     },
     // Один экземпляр yjs/vue на всё дерево (provider + редактор), иначе CRDT не сойдётся.
-    dedupe: ['yjs', 'vue', '@tiptap/pm'],
+    dedupe: ['yjs', 'vue', '@tiptap/core', '@tiptap/pm'],
   },
   server: {
     host: '127.0.0.1',
