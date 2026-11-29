@@ -27,8 +27,11 @@ use Vaulter\Collaboration\Persistence\CommandActor;
 use Vaulter\Collaboration\Persistence\CommandJournal;
 use Vaulter\Collaboration\Persistence\CompactionLeases;
 use Vaulter\Collaboration\Persistence\LogTables;
+use Vaulter\Collaboration\Revocation\ControlConsumer;
+use Vaulter\Collaboration\Revocation\ControlTransport;
 use Vaulter\Collaboration\Testing\Fixtures\FakeHostUserResolver;
 use Vaulter\Collaboration\Tests\Support\DocumentTestHelpers;
+use Vaulter\Collaboration\Tests\Support\RecordingControlTransport;
 use Vaulter\Documents\Actions\Documents\CreateDocumentAction;
 use Vaulter\Documents\Content\TipTap\TipTapContent;
 use Vaulter\Documents\Data\Documents\CreateDocumentInput;
@@ -38,6 +41,7 @@ use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Facades\Vaulter;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Testing\Drive\DriveTestHelpers;
+use Vaulter\Events\Outbox\OutboxRelay;
 use Vaulter\Exceptions\Contracts\ProblemException;
 use Vaulter\ValueObjects\Access\Actor;
 
@@ -64,6 +68,8 @@ final class E2eServiceProvider extends ServiceProvider
             config([
                 'database.connections.sqlite.busy_timeout' => 5000,
                 'database.connections.sqlite.journal_mode' => 'WAL',
+                // Reserve the writer before reading: a deferred SQLite snapshot cannot upgrade after another worker commits.
+                'database.connections.sqlite.transaction_mode' => 'IMMEDIATE',
             ]);
         }
         // The strict stand can load the sibling Office packages to exercise the real SDK.
@@ -161,6 +167,15 @@ final class E2eServiceProvider extends ServiceProvider
             }
 
             @file_put_contents($statsFile, json_encode($entry)."\n", FILE_APPEND | LOCK_EX);
+        });
+
+        Route::post('/e2e/relay-control', static function () {
+            abort_unless(config('vaulter-collaboration.strict_profile') === true, 404);
+            $transport = new RecordingControlTransport;
+            app()->instance(ControlTransport::class, $transport);
+            app(OutboxRelay::class)->pass(ControlConsumer::ID);
+
+            return response()->json($transport->messages);
         });
 
         Route::get('/e2e/sql-stats', static function (Request $request) use ($statsFile) {
@@ -400,6 +415,7 @@ final class E2eServiceProvider extends ServiceProvider
             return response()->json([
                 'node_id' => $node,
                 'epoch' => $document->collab_epoch,
+                'write_mode' => $document->write_mode->value,
                 'state_version' => $document->state_version,
                 'collab_state_size' => $document->syncState?->collab_state_size,
                 'content' => $document->payload?->content,

@@ -9,16 +9,18 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import * as Y from 'yjs'
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test'
-import { append, leaseCompaction, load, publishCheckpoint } from '../../packages/hub/src/backend.js'
+import * as hubBackend from '../../packages/hub/src/backend.js'
+import { createStrictRooms } from '../../packages/hub/src/strict-rooms.js'
 import { compactLease } from '../../packages/hub/src/compaction.js'
 import { buildConfig } from '../../packages/hub/src/config.js'
-import { journalWriter, session } from '../../packages/hub/test/support/live.js'
+import { journalWriter, restore, session } from '../../packages/hub/test/support/live.js'
 
 // Живой Laravel-хост (минует Vite-прокси — это серверные вызовы из ранера).
 const BACKEND = process.env.VAULTER_BACKEND_URL ?? 'http://127.0.0.1:8000'
 const API = `${BACKEND}/api/vaulter/v1`
 const composeFile = fileURLToPath(new URL('../docker-compose.yml', import.meta.url))
 const run = promisify(execFile)
+const { append, leaseCompaction, load, publishCheckpoint } = hubBackend
 
 interface Scene {
   node_id: string
@@ -38,6 +40,7 @@ async function journal(request: APIRequestContext, node: string): Promise<{
   generation: number
   head_seq: number
   checkpoint_seq: number
+  owner_fence: number
   pending_through_seq: number | null
   receipts: Receipt[]
 }> {
@@ -129,6 +132,90 @@ async function typeInto(page: Page, text: string): Promise<void> {
   await page.keyboard.type(text)
 }
 
+async function compactPending(request: APIRequestContext, node: string, cli: string, secret: string) {
+  const drain = await request.post(`${BACKEND}/e2e/document/${node}/drain`)
+  expect(drain.status(), await drain.text()).toBe(204)
+  await run(process.execPath, [cli, 'compact', '--pending'], {
+    env: { ...process.env, NODE_ENV: 'development', VAULTER_LARAVEL_WEBHOOK_URL: API, VAULTER_COLLAB_WEBHOOK_SECRET: secret },
+  })
+}
+
+async function runPreparedCommand(request: APIRequestContext, scene: Scene, secret: string, command: string, settle: typeof hubBackend.settleCommand) {
+  const writer = await session(BACKEND, scene.node_id, 1)
+  const config = buildConfig({ VAULTER_BACKEND_URL: BACKEND, VAULTER_COLLAB_WEBHOOK_SECRET: secret })
+  const credentials = { token: writer.token, room: writer.options.room }
+  const auth = await hubBackend.authenticate({ ...credentials, strictCapable: true }, { config })
+  expect(auth).toMatchObject({ allowed: true, profile: 'strict' })
+  const log = await load(credentials, { config })
+  const rooms = createStrictRooms({
+    enabled: true, conf: config, backendOptions: { config }, log: console,
+    backend: {
+      ...hubBackend,
+      async settleCommand(...args: Parameters<typeof hubBackend.settleCommand>) {
+        const [body] = args
+        if (body.kind !== 'commit') return hubBackend.settleCommand(...args)
+        expect(body.updates).toHaveLength(1)
+        return settle(...args)
+      },
+    },
+  })
+  const doc = new Y.Doc()
+  try {
+    const room = await rooms.open(log, doc, {})
+    const url = `${BACKEND}/e2e/document/${scene.node_id}/command`
+    const registered = await request.post(url, { data: { command, position: room.seq.appliedSeq } })
+    expect(await registered.json()).toMatchObject({ state: 'running', generation: writer.generation })
+    await room.process()
+    return writer.generation
+  } finally {
+    await rooms.stop()
+    doc.destroy()
+  }
+}
+
+async function restoreBeforeSettle(request: APIRequestContext, cli: string, secret: string) {
+  const scene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
+  const generation = await runPreparedCommand(request, scene, secret, 'A42-gen-rest', async (body, options) => {
+    // Publish the seed and restore after preparation, before the signed command update reaches PHP.
+    await compactPending(request, scene.node_id, cli, secret)
+    await restore(BACKEND, scene.node_id, scene.first_revision_id, scene.owner_user)
+    const result = await hubBackend.settleCommand(body, options)
+    expect(result).toMatchObject({ state: 'rejected', rejection_code: 'generation_changed', receipt_id: null })
+    return result
+  })
+  const status = await request.get(`${BACKEND}/e2e/document/${scene.node_id}/command/A42-gen-rest`)
+  expect(await status.json()).toMatchObject({ state: 'rejected', rejection_code: 'generation_changed', receipt_id: null })
+  const current = await journal(request, scene.node_id)
+  expect(current.generation).toBe(generation + 1)
+  expect(current.head_seq ?? 0).toBe(0)
+  expect(current.receipts).toEqual([])
+}
+
+async function takeoverBeforeSettle(request: APIRequestContext, secret: string) {
+  const scene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
+  const outcome = runPreparedCommand(request, scene, secret, 'A42-stale-owner', async (body, options) => {
+    const { document_id, generation, owner_id, owner_fence } = body
+    const address = { document_id, generation }
+    const successor = { ...address, owner_id: randomUUID() }
+    await hubBackend.renewOwnership({ ...address, owner_id, owner_fence, release: true }, options)
+    const lease = await hubBackend.acquireOwnership(successor, options)
+    try {
+      expect(lease.owner_fence).toBeGreaterThan(owner_fence)
+      return await hubBackend.settleCommand(body, options)
+    } finally {
+      await hubBackend.renewOwnership({ ...successor, owner_fence: lease.owner_fence, release: true }, options)
+    }
+  })
+  await expect(outcome).rejects.toMatchObject({
+    status: 409, code: 'stale_owner', message: expect.stringContaining('collab/commands/settle '),
+  })
+  const current = await journal(request, scene.node_id)
+  expect(current.head_seq).toBe(1)
+  expect(current.receipts).toHaveLength(1)
+  const status = await request.get(`${BACKEND}/e2e/document/${scene.node_id}/command/A42-stale-owner`)
+  expect(await status.json()).toMatchObject({ state: 'running', receipt_id: null, to_seq: null })
+}
+
 // The strict stand uses its own ports and runs this scenario with a fresh PHP/PostgreSQL
 // database and VAULTER_COLLAB_STRICT_PROFILE=true in the Testbench configuration.
 if (process.env.VAULTER_E2E_STRICT === '1') {
@@ -204,9 +291,13 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
       const before = await journal(request, node)
 
       const proposal = randomUUID()
-      const registered = await Promise.all([1, 2].map(() => request.post(commandUrl, { data: { proposal, position: before.head_seq } })))
-      expect(registered.every(reply => reply.ok())).toBe(true)
-      const [firstId, secondId] = await Promise.all(registered.map(async reply => (await reply.json()).id))
+      const register = async () => {
+        const response = await request.post(commandUrl, { data: { proposal, position: before.head_seq } })
+        expect(response.status(), await response.text()).toBe(200)
+        return (await response.json()).id
+      }
+      const [firstId, secondId] = await Promise.all([register(), register()])
+      expect(firstId).toEqual(expect.any(String))
       expect(secondId).toBe(firstId)
       await expect.poll(() => existsSync(join(directory, 'commit-answered'))).toBe(true)
       const accepted = JSON.parse(await readFile(join(directory, 'commit-answered'), 'utf8'))
@@ -392,24 +483,7 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
       await pageA.keyboard.type('!')
       await expect(pageA.getByTestId('save-status')).toHaveText('saved')
 
-      // stale_owner: old fence 1 rejected after Hub B acquired fence >= 2
-      const staleSettle = signedControl({
-        document_id: handoffScene.node_id,
-        generation: j0.generation,
-        owner_id: randomUUID(),
-        owner_fence: j0.owner_fence,
-        base_seq: j0.head_seq,
-        kind: 'reject',
-        id: randomUUID(),
-        fingerprint: '0'.repeat(64),
-        reason: 'precondition_failed',
-        updates: [],
-      })
-      const staleRes = await request.post(`${API}/collaboration/hub/commands/settle`, {
-        data: staleSettle.raw,
-        headers: { ...staleSettle.headers, 'X-Vaulter-Collab-Protocol': '2' },
-      })
-      expect(staleRes.status()).toBe(409)
+      expect((await journal(request, handoffScene.node_id)).owner_fence).toBeGreaterThan(j0.owner_fence)
 
       // clientID=100 forgery rejection
       const forgedDoc = new Y.Doc()
@@ -453,6 +527,9 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
           await ended
         }
       }))
+      // No background owner can claim this command between the two explicit lease holders.
+      await takeoverBeforeSettle(request, secret)
+
       const revScene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene & { second_writer_grant_id: string }
       await session(BACKEND, revScene.node_id, 3)
       const editRevoked = await request.post(`${BACKEND}/e2e/document/${revScene.node_id}/command`, {
@@ -488,22 +565,7 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
       expect(afterReadRevoke.status()).toBe(404)
 
       // 4. generation_restored (restore before final settle -> 0 writes in new gen) & late_delivery_after_restore
-      const genRestScene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
-      await session(BACKEND, genRestScene.node_id, 1)
-      const genRestCmd = await request.post(`${BACKEND}/e2e/document/${genRestScene.node_id}/command`, {
-        data: { command: 'A42-gen-rest', position: 0 },
-      })
-      expect(genRestCmd.ok()).toBe(true)
-      const genRestHeaders = { 'X-E2E-User': String(genRestScene.owner_user), Accept: 'application/json' }
-      const genRestContent = await request.get(`${API}/documents/${genRestScene.node_id}/content`, { headers: genRestHeaders })
-      const genRestEtag = genRestContent.headers().etag!
-      const genRestored = await request.post(`${API}/documents/${genRestScene.node_id}/revisions/${genRestScene.first_revision_id}/restore`, {
-        headers: { ...genRestHeaders, 'If-Match': genRestEtag },
-      })
-      expect(genRestored.ok()).toBe(true)
-      const genRestJournal = await journal(request, genRestScene.node_id)
-      expect(genRestJournal.generation).toBeGreaterThanOrEqual(1)
-      expect(genRestJournal.head_seq ?? 0).toBe(0)
+      await restoreBeforeSettle(request, cli, secret)
 
       const restScene = await (await request.get(`${BACKEND}/e2e/setup?scenario=A42`)).json() as Scene
       const restPage = await ctxB.newPage()
@@ -551,14 +613,7 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
         lateSeq = s?.to_seq ?? 0
         return s?.state
       }).toBe('committed')
-      expect((await request.post(`${BACKEND}/e2e/document/${restScene.node_id}/drain`)).status()).toBe(204)
-      const { execFileSync } = await import('node:child_process')
-      execFileSync(process.execPath, [cli, 'compact', '--pending'], {
-        env: {
-          ...process.env, NODE_ENV: 'development',
-          VAULTER_LARAVEL_WEBHOOK_URL: API, VAULTER_COLLAB_WEBHOOK_SECRET: secret,
-        },
-      })
+      await compactPending(request, restScene.node_id, cli, secret)
       const headers = { 'X-E2E-User': String(restScene.owner_user), Accept: 'application/json' }
       const content = await request.get(`${API}/documents/${restScene.node_id}/content`, { headers })
       const etag = content.headers().etag!
@@ -566,8 +621,23 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
         headers: { ...headers, 'If-Match': etag },
       })
       expect(restored.ok(), await restored.text()).toBe(true)
-      // Release delayed generation-0 outbox wakeup and generation-0 envelope into generation-1: must produce 0 writes in gen 1.
-      const staleWakeup = signedControl({ v: 1, type: 'wakeup', document_id: restScene.node_id, generation: 0, position: lateSeq })
+      const historical = await request.post(`${BACKEND}/e2e/document/${restScene.node_id}/verify/${lateReceipt}`, {
+        data: { mode: 'at_commit', actor_user: 1 },
+      })
+      expect(historical.ok(), await historical.text()).toBe(true)
+      const { result: marker } = await historical.json()
+      expect(marker).toMatchObject({ receipt_id: lateReceipt, to_seq: lateSeq })
+      expect(marker.generation).toBeLessThan((await journal(request, restScene.node_id)).generation)
+      let captured: { type: string, document_id: string, generation: number, position: number } | undefined
+      await expect.poll(async () => {
+        const relay = await request.post(`${BACKEND}/e2e/relay-control`)
+        expect(relay.ok(), await relay.text()).toBe(true)
+        const messages: NonNullable<typeof captured>[] = await relay.json()
+        captured = messages.find(message => message.type === 'wakeup' && message.document_id === marker.document_id
+          && message.generation === marker.generation && message.position === marker.to_seq)
+        return captured
+      }).toBeDefined()
+      const staleWakeup = signedControl(captured!)
       const staleWakeupRes = await request.post(`http://127.0.0.1:${mgmtB}/control`, { data: staleWakeup.raw, headers: staleWakeup.headers })
       expect(staleWakeupRes.ok()).toBe(true)
       expect(upstreamSocket !== null && (upstreamSocket as WebSocket).readyState === 1).toBe(true)
@@ -578,7 +648,7 @@ if (process.env.VAULTER_E2E_STRICT === '1') {
       await expect(restPage.locator('[data-block-id="bank"]')).not.toContainText('!')
       expect((await journal(request, restScene.node_id)).head_seq).toBe(1)
       const histStatus = await (await request.get(`${BACKEND}/e2e/document/${restScene.node_id}/command/A42-late`)).json()
-      expect(histStatus).toMatchObject({ state: 'committed', receipt_id: lateReceipt, to_seq: lateSeq })
+      expect(histStatus).toMatchObject({ state: 'committed', receipt_id: lateReceipt, generation: marker.generation, to_seq: lateSeq })
       const staleVerify = await request.post(`${BACKEND}/e2e/document/${restScene.node_id}/verify/${lateReceipt}`, {
         data: { mode: 'current', hub_url: `http://127.0.0.1:${mgmtB}` },
       })
@@ -758,14 +828,19 @@ test('replays a committed edit whose ACK was lost with the same receipt and one 
   page, browser, request, baseURL,
 }) => {
   const { node_id: node } = await setupScene(request)
-  let discardAck = true
-  let dropped = 0
+  let discardAck = false
+  let discardedAck: string | undefined
+  const deliveredAcks: string[] = []
   await page.routeWebSocket((url) => url.searchParams.get('protocol') === '2', (socket) => {
     const server = socket.connectToServer()
     server.onMessage((message) => {
-      if (discardAck && message.toString().includes('"t":"ack"')) {
-        dropped++
-        return
+      const frame = message.toString()
+      if (frame.includes('"t":"ack"')) {
+        if (discardAck) {
+          discardedAck = frame
+          return
+        }
+        deliveredAcks.push(frame)
       }
       socket.send(message)
     })
@@ -775,16 +850,27 @@ test('replays a committed edit whose ACK was lost with the same receipt and one 
   const marker = 'LOST-ACK-PARAGRAPH'
   await editorOf(page).press('End')
   await editorOf(page).press('Enter')
+  // Let the seed and paragraph break reach a checkpoint before withholding the ACK for the text.
+  await expect.poll(async () => (await journal(request, node)).checkpoint_seq).toBe(2)
+  discardAck = true
   await page.keyboard.insertText(marker)
-  await expect.poll(() => dropped).toBeGreaterThan(0)
+  await expect.poll(() => discardedAck).toBeDefined()
   await expect(page.getByTestId('save-status')).toHaveText('pending')
-  // The checkpoint materializes the whole paragraph, proving the backend got the edit before reconnect.
+  const committed = await journal(request, node)
+  expect(committed).toMatchObject({ checkpoint_seq: 2, head_seq: 3, pending_through_seq: 3 })
+  const receipt = committed.receipts.find(row => row.seq === committed.head_seq)
+  expect(receipt).toBeDefined()
+  expect(discardedAck).toContain(receipt!.update_id)
+  // A single pending text update does not meet the two-update compaction threshold.
+  const drain = await request.post(`${BACKEND}/e2e/document/${node}/drain`)
+  expect(drain.status(), await drain.text()).toBe(204)
   await expect.poll(async () => (await (await request.get(`${BACKEND}/e2e/document/${node}`)).text()).includes(marker))
     .toBe(true)
-  const committed = await journal(request, node)
+  await killHub()
   discardAck = false
-  await restartHub()
+  await startHub()
   await expect(page.getByTestId('save-status')).toHaveText('saved')
+  expect(deliveredAcks.some(frame => frame.includes(receipt!.update_id))).toBe(true)
   expect((await journal(request, node)).receipts).toEqual(committed.receipts)
 
   const independent = await browser.newContext()
@@ -827,8 +913,15 @@ test('revokes a live writer and fences the next attempted edit', async ({ page, 
   }
 })
 
-test('restores with the old tab open and rebinds it to the restored generation', async ({ page, browser, request, baseURL }) => {
-  const { node_id: node, first_revision_id: revision, owner_user: owner } = await setupScene(request)
+test('restores a journal revision with the old tab open and rebinds it to the restored generation', async ({ page, browser, request, baseURL }) => {
+  const { node_id: node, owner_user: owner } = await setupScene(request)
+  const url = `${API}/documents/${node}`
+  const headers = { 'X-E2E-User': String(owner), Accept: 'application/json' }
+  const writer = await session(BACKEND, node, 1)
+  expect(writer.mode).toBe('write')
+  const checkpoint = await request.post(`${url}/revisions`, { headers, data: { label: 'Journal before edit' } })
+  expect(checkpoint.status(), await checkpoint.text()).toBe(201)
+  const { data: { id: revision } } = await checkpoint.json()
   await page.goto(`${baseURL}/?node=${node}&user=1`)
   await expect(page.getByTestId('status')).toHaveText('connected:writable')
   await typeInto(page, 'BEFORE-RESTORE')
@@ -838,8 +931,6 @@ test('restores with the old tab open and rebinds it to the restored generation',
     await request.post(`${BACKEND}/e2e/document/${node}/drain`)
   }
   await expect.poll(async () => (await journal(request, node)).checkpoint_seq).toBe(before.head_seq)
-  const url = `${API}/documents/${node}`
-  const headers = { 'X-E2E-User': String(owner), Accept: 'application/json' }
   const content = await request.get(`${url}/content`, { headers })
   expect(content.ok(), await content.text()).toBeTruthy()
   const etag = content.headers().etag

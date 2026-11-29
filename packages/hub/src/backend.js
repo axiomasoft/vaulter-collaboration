@@ -620,8 +620,8 @@ export async function publishCheckpoint({ document, generation, protocol, stateF
  * subject may no longer view the document, 404: it is gone, 409 collaboration_epoch_mismatch: its
  * generation is over, 401: the token is not accepted). Throws when there is no answer.
  */
-export async function renew({ token, room }, options = {}) {
-  const response = await post('renew', { room }, token, options)
+export async function renew({ token, room, sessionId }, options = {}) {
+  const response = await post('renew', { room, session_id: sessionId }, token, options)
 
   if (!response.ok) {
     return refusal(response)

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\Collaboration;
 
+use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Documents\Configuration\DocumentsOptions;
@@ -40,7 +41,8 @@ final readonly class HocuspocusCollaborationDriver implements CollaborationProto
     {
         $minted = $this->tokens->mint(principal: $grant->principal, documentId: $grant->nodeId,
             driveId: $grant->driveId, tenant: $grant->tenant, generation: $grant->generation,
-            schemaVersion: $grant->schemaVersion, writable: $grant->mode === CollaborationMode::Write, protocol: $grant->protocol, stateFormat: $grant->stateFormat, notAfter: $grant->notAfter);
+            schemaVersion: $grant->schemaVersion, writable: $grant->mode === CollaborationMode::Write, protocol: $grant->protocol, stateFormat: $grant->stateFormat, notAfter: $grant->notAfter,
+            sessionId: $grant->clientBuild === null ? null : (string) Str::uuid(), clientBuild: $grant->clientBuild);
 
         return new CollaborationSession(protocol: $this->protocol(), version: $this->version(), endpoint: $this->config->hubUrl(),
             token: $minted['token'], expiresAt: $minted['exp'], mode: $grant->mode, nodeId: $grant->nodeId,

@@ -441,6 +441,10 @@ paths:
               properties:
                 room:
                   type: string
+                session_id:
+                  type: string
+                  format: uuid
+                  description: Server-issued session ID from the current room token. Required when that token carries a client build binding.
       responses:
         '200':
           description: OK

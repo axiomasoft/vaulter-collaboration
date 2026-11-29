@@ -52,7 +52,7 @@ final readonly class RoomTokens
      *
      * @return array{token: string, room: string, exp: int, jti: string, scope: string, permissions_version: array{drive: int, global: int}}
      */
-    public function mint(ActorRef $principal, string $documentId, string $driveId, ?string $tenant, int $generation, int $schemaVersion, bool $writable, string $protocol, string $stateFormat, int $notAfter, ?string $profile = null): array
+    public function mint(ActorRef $principal, string $documentId, string $driveId, ?string $tenant, int $generation, int $schemaVersion, bool $writable, string $protocol, string $stateFormat, int $notAfter, ?string $profile = null, ?string $sessionId = null, ?string $clientBuild = null): array
     {
         $violation = $this->config->hubJwtKeysViolation();
         $kid = $this->config->hubJwtActiveKid();
@@ -70,6 +70,10 @@ final readonly class RoomTokens
         if ($principal->type === null || $principal->type === ActorRef::SYSTEM_TYPE || $principal->id === null
             || !RoomOwnership::isProtocolVersion($protocol) || $stateFormat === '' || $schemaVersion < 1 || $generation < 0 || $exp <= $issuedAt) {
             throw new InvalidArgumentException('[Vaulter] A room credential needs a live grant and complete user and state identities.');
+        }
+        if (($sessionId !== null || $clientBuild !== null)
+            && ($sessionId === null || !Str::isUuid($sessionId) || $clientBuild === null || $clientBuild === '')) {
+            throw new InvalidArgumentException('[Vaulter] A client build requires a complete room session binding.');
         }
         $jti = (string) Str::uuid();
 
@@ -93,7 +97,8 @@ final readonly class RoomTokens
                 'nbf' => $issuedAt,
                 'exp' => $exp,
                 'jti' => $jti,
-            ] + ($profile === null ? [] : ['profile' => $profile]),
+            ] + ($profile === null ? [] : ['profile' => $profile])
+                + ($sessionId === null ? [] : ['session_id' => $sessionId, 'client_build' => $clientBuild]),
             key: $secret->reveal(),
             alg: 'HS256',
             keyId: $kid,

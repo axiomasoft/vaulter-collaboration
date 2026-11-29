@@ -56,10 +56,12 @@ final readonly class CommandJournal
     ) {}
 
     /**
+     * When requested by the Office owner, keep stale approvals as terminal outcomes for status and replay.
+     *
      * @param  array<string, mixed> $intent
      * @return array<string, mixed>
      */
-    public function register(CommandActor $scope, string $key, string $proposal, string $digest, int $generation, int $schema, int $readPosition, array $intent, ?string $traceparent = null): array
+    public function register(CommandActor $scope, string $key, string $proposal, string $digest, int $generation, int $schema, int $readPosition, array $intent, ?string $traceparent = null, bool $recordStaleIntent = false): array
     {
         if ($key === '' || strlen($key) > 255 || !Str::isUuid($proposal) || preg_match('/\A[0-9a-f]{64}\z/', $digest) !== 1
             || $generation < 0 || $schema < 1 || $readPosition < 0) {
@@ -68,7 +70,7 @@ final readonly class CommandJournal
         $fingerprint = hash('sha256', json_encode(self::canonical([$proposal, $digest, $generation, $schema, $readPosition, $intent]), JSON_THROW_ON_ERROR));
         $capturedTraceparent = $this->resolveTraceparent($traceparent);
 
-        return $this->db->transaction(function () use ($scope, $key, $proposal, $digest, $generation, $schema, $readPosition, $intent, $fingerprint, $capturedTraceparent): array {
+        return $this->db->transaction(function () use ($scope, $key, $proposal, $digest, $generation, $schema, $readPosition, $intent, $fingerprint, $capturedTraceparent, $recordStaleIntent): array {
             $doc = $this->state->lock($scope->resourceId);
             $writable = $this->authorize($scope);
             $existing = $this->scope($scope)->where('command_id', $key)->lockForUpdate()->first();
@@ -82,16 +84,23 @@ final readonly class CommandJournal
             if (!$writable) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
-            $this->rooms->assertGeneration($doc, $generation);
-            if ($doc->schemaVersion !== $schema) {
-                throw new RoomWriteConflict('schema_changed');
+            $rejection = match (true) {
+                $doc->generation !== $generation => 'generation_changed',
+                $doc->schemaVersion !== $schema => 'schema_changed',
+                default => null,
+            };
+            if ($rejection !== null && !$recordStaleIntent) {
+                $this->rooms->assertGeneration($doc, $generation);
+                throw new RoomWriteConflict($rejection);
             }
-            if ($this->options->strictProfile() && $this->rooms->head($doc) === null) {
-                $this->rooms->selectProfile($doc, strict: true);
-            }
-            $head = $this->rooms->strictHead($doc);
-            if ($head->headSeq < $readPosition) {
-                throw new RoomWriteConflict('projection_behind');
+            if ($rejection === null) {
+                if ($this->options->strictProfile() && $this->rooms->head($doc) === null) {
+                    $this->rooms->selectProfile($doc, strict: true);
+                }
+                $head = $this->rooms->strictHead($doc);
+                if ($head->headSeq < $readPosition) {
+                    throw new RoomWriteConflict('projection_behind');
+                }
             }
             $now = $this->tables->leaseClock();
             $id = (string) Str::uuid7();
@@ -115,14 +124,66 @@ final readonly class CommandJournal
                     'drive_id' => $scope->driveId,
                     'tenant' => $scope->tenant,
                     'traceparent' => $capturedTraceparent,
-                    'operation' => (object) $intent,
-                ], JSON_THROW_ON_ERROR),
+                ] + ($rejection === null ? ['operation' => (object) $intent] : []), JSON_THROW_ON_ERROR),
                 'registered_at' => $this->tables->timestamp($now),
                 'replay_until' => $this->tables->timestamp($now->copy()->addDay()),
-            ]);
+            ] + ($rejection === null ? [] : [
+                'state' => 'rejected',
+                'rejection_code' => $rejection,
+                'finalized_at' => $this->tables->timestamp($now),
+            ]));
 
             return $this->result($this->row($id));
         });
+    }
+
+    /**
+     * Internal receipt lookup for a previously verified Office owner route.
+     * Reads terminal metadata without resolving an actor or loading command content.
+     *
+     * @return array{state: string, receipt_id: ?string, rejection_code: ?string, generation: int, to_seq: ?int, finalized_at: string}|null
+     */
+    public function officeSettlement(
+        string $tenant,
+        string $project,
+        string $subject,
+        string $resource,
+        string $document,
+        int $generation,
+        string $command,
+        string $proposal,
+        string $digest,
+    ): ?array {
+        if (!ctype_digit($tenant)) {
+            return null;
+        }
+        $row = $this->table()->useWritePdo()->where([
+            'tenant_id' => $tenant,
+            'project_scope' => $project,
+            'effective_subject' => $subject,
+            'resource_id' => $resource,
+            'document_id' => $document,
+            'generation' => $generation,
+            'command_id' => $command,
+            'proposal_id' => $proposal,
+        ])->whereIn('state', ['committed', 'rejected'])
+            ->first(['state', 'receipt_id', 'rejection_code', 'generation', 'to_seq', 'finalized_at', 'proposal_digest']);
+        $storedDigest = $row->proposal_digest ?? null;
+        if (is_resource($storedDigest)) {
+            $storedDigest = stream_get_contents($storedDigest);
+        }
+        if ($row === null || !is_string($row->state) || ($row->receipt_id !== null && !is_string($row->receipt_id)) || ($row->rejection_code !== null && !is_string($row->rejection_code)) || !is_string($row->finalized_at) || !is_string($storedDigest) || !hash_equals($digest, bin2hex($storedDigest))) {
+            return null;
+        }
+
+        return [
+            'state' => $row->state,
+            'receipt_id' => $row->receipt_id,
+            'rejection_code' => $row->rejection_code,
+            'generation' => LogTables::int($row->generation),
+            'to_seq' => $row->to_seq === null ? null : LogTables::int($row->to_seq),
+            'finalized_at' => $row->finalized_at,
+        ];
     }
 
     /** @return array<string, mixed>|null */
@@ -133,7 +194,14 @@ final readonly class CommandJournal
             $this->authorize($scope);
             $row = $this->scope($scope)->where('command_id', $key)->first();
 
-            return $row === null ? null : $this->replay($row);
+            if ($row === null) {
+                return null;
+            }
+            if ($row->state === 'committed' && is_string($row->receipt_id) && $row->receipt_id !== '') {
+                return $this->result($row);
+            }
+
+            return $this->replay($row);
         });
     }
 
@@ -274,8 +342,12 @@ final readonly class CommandJournal
         // Each target gets its own transaction so discovery never holds locks from multiple documents.
         return $this->db->transaction(function () use ($document, $generation): bool {
             $doc = $this->state->lockByDocumentId($document);
+            $rejection = 'resource_unavailable';
             if ($doc !== null && !$doc->trashed && $doc->driveStatus === DriveStatus::Active) {
-                return true;
+                if ($doc->generation === $generation) {
+                    return true;
+                }
+                $rejection = 'generation_changed';
             }
 
             $commands = $this->tables->rows('collaboration_commands', $document, $generation)->where('state', 'running');
@@ -283,7 +355,7 @@ final readonly class CommandJournal
             $now = $this->tables->timestamp($this->tables->leaseClock());
             foreach ($rows as $row) {
                 (clone $commands)->where('id', $row->id)->update([
-                    'state' => 'rejected', 'rejection_code' => 'resource_unavailable', 'finalized_at' => $now,
+                    'state' => 'rejected', 'rejection_code' => $rejection, 'finalized_at' => $now,
                     'intent' => self::redactOperation($row),
                 ]);
             }

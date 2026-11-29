@@ -72,6 +72,25 @@
                     "doc_internal": false,
                     "doc": []
                 },
+                "property:clientBuild": {
+                    "kind": "property",
+                    "name": "clientBuild",
+                    "visibility": "public",
+                    "set_visibility": null,
+                    "internal": false,
+                    "promoted": true,
+                    "static": false,
+                    "readonly": false,
+                    "abstract": false,
+                    "final": false,
+                    "type": "null|string",
+                    "default": null,
+                    "hooks": [],
+                    "attributes": [],
+                    "deprecated": false,
+                    "doc_internal": false,
+                    "doc": []
+                },
                 "property:expiresAt": {
                     "kind": "property",
                     "name": "expiresAt",
@@ -167,6 +186,25 @@
                     "doc_internal": false,
                     "doc": []
                 },
+                "property:profile": {
+                    "kind": "property",
+                    "name": "profile",
+                    "visibility": "public",
+                    "set_visibility": null,
+                    "internal": false,
+                    "promoted": true,
+                    "static": false,
+                    "readonly": false,
+                    "abstract": false,
+                    "final": false,
+                    "type": "null|string",
+                    "default": null,
+                    "hooks": [],
+                    "attributes": [],
+                    "deprecated": false,
+                    "doc_internal": false,
+                    "doc": []
+                },
                 "property:protocol": {
                     "kind": "property",
                     "name": "protocol",
@@ -236,6 +274,25 @@
                     "abstract": false,
                     "final": false,
                     "type": "int",
+                    "default": null,
+                    "hooks": [],
+                    "attributes": [],
+                    "deprecated": false,
+                    "doc_internal": false,
+                    "doc": []
+                },
+                "property:sessionId": {
+                    "kind": "property",
+                    "name": "sessionId",
+                    "visibility": "public",
+                    "set_visibility": null,
+                    "internal": false,
+                    "promoted": true,
+                    "static": false,
+                    "readonly": false,
+                    "abstract": false,
+                    "final": false,
+                    "type": "null|string",
                     "default": null,
                     "hooks": [],
                     "attributes": [],
@@ -5165,6 +5222,32 @@
                     "visibility": "public",
                     "internal": true
                 },
+                "method:iscurrent": {
+                    "kind": "method",
+                    "name": "isCurrent",
+                    "visibility": "public",
+                    "internal": false,
+                    "static": false,
+                    "abstract": false,
+                    "final": false,
+                    "by_ref": false,
+                    "params": [
+                        {
+                            "name": "call",
+                            "type": "Vaulter\\Collaboration\\CollaborationCall",
+                            "default": null,
+                            "variadic": false,
+                            "by_ref": false,
+                            "promoted": false,
+                            "attributes": []
+                        }
+                    ],
+                    "return": "bool",
+                    "attributes": [],
+                    "deprecated": false,
+                    "doc_internal": false,
+                    "doc": []
+                },
                 "method:mint": {
                     "kind": "method",
                     "name": "mint",
@@ -5260,6 +5343,33 @@
                             "name": "notAfter",
                             "type": "int",
                             "default": null,
+                            "variadic": false,
+                            "by_ref": false,
+                            "promoted": false,
+                            "attributes": []
+                        },
+                        {
+                            "name": "profile",
+                            "type": "null|string",
+                            "default": "null",
+                            "variadic": false,
+                            "by_ref": false,
+                            "promoted": false,
+                            "attributes": []
+                        },
+                        {
+                            "name": "sessionId",
+                            "type": "null|string",
+                            "default": "null",
+                            "variadic": false,
+                            "by_ref": false,
+                            "promoted": false,
+                            "attributes": []
+                        },
+                        {
+                            "name": "clientBuild",
+                            "type": "null|string",
+                            "default": "null",
                             "variadic": false,
                             "by_ref": false,
                             "promoted": false,

@@ -14,12 +14,13 @@ const forceEditable = params.get('force') === '1'
 
 // Клиент с заголовком тестовой аутентификации — middleware E2eActingAs читает его и
 // логинит соответствующего пользователя. Боевой хост ставит свой auth/куки вместо этого.
-const client = createVaulterClient({
+const officeStand = import.meta.env.VITE_VAULTER_OFFICE_EDITOR === '1'
+const client = createVaulterClient(officeStand ? {} : {
   headers: { 'X-E2E-User': user },
 })
 
 const app = createApp({
-  render: () => h(CollabEditor, { nodeId, forceEditable }),
+  render: () => h(CollabEditor, { nodeId, forceEditable: !officeStand && forceEditable }),
 })
 
 app.use(VaulterPlugin, { client })

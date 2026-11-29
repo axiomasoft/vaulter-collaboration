@@ -214,3 +214,26 @@ test('a token already expired when the connection registers closes it at once; r
   assert.equal(backend.calls.length, 1)
   assert.equal(revocation.stats().renewals, 1)
 })
+
+test('forwards the bound session ID in the signed renewal body', async (t) => {
+  let request
+  const backendOptions = {
+    config: { webhookBase: 'http://backend.test/api/vaulter/v1', webhookSecret: 'test-signing-key' },
+    fetchImpl: async (url, init) => {
+      request = { url, ...init }
+      return Response.json({ code: 'permission_denied' }, { status: 403 })
+    },
+  }
+  const { time, connect } = hub(t, { backendOptions })
+  const { context } = connect()
+  context.sessionId = crypto.randomUUID()
+
+  await time.advance((TTL * 1000) - RENEW_BEFORE_MS)
+
+  assert.match(request.url, /\/collaboration\/hub\/renew$/)
+  assert.equal(request.headers.Authorization, `Bearer ${context.token}`)
+  assert.equal(JSON.parse(request.body).session_id, context.sessionId)
+  const timestamp = request.headers['X-Vaulter-Collab-Timestamp']
+  const expected = crypto.createHmac('sha256', 'test-signing-key').update(`${timestamp}.${request.body}`).digest('hex')
+  assert.equal(request.headers['X-Vaulter-Collab-Signature'], expected)
+})

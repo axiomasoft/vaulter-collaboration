@@ -15,6 +15,7 @@
  * @property {string} drive_id
  * @property {string} room `….{drive_id}.{document_id}.{generation}`, the room the token was issued for
  * @property {string} jti
+ * @property {string} [session_id] server-issued session binding
  * @property {string | null} tenant
  * @property {'read' | 'write'} scope
  * @property {number} exp unix seconds
@@ -70,6 +71,7 @@ export function roomTokenClaims(token, room) {
   const atLeast = (/** @type {unknown} */ value, /** @type {number} */ min) => Number.isSafeInteger(value) && /** @type {number} */ (value) >= min
   if (!claims || !['sub', 'sub_type', 'protocol', 'state_format', 'document_id', 'drive_id', 'room', 'jti'].every((key) => nonempty(claims[key]))
     || claims.sub_type === 'vaulter:system'
+    || (Object.hasOwn(claims, 'session_id') && !nonempty(claims.session_id))
     || !Object.hasOwn(claims, 'tenant') || (claims.tenant !== null && typeof claims.tenant !== 'string')
     || (claims.scope !== 'read' && claims.scope !== 'write')
     || !Number.isSafeInteger(claims.exp) || !atLeast(claims.schema_version, 1) || !atLeast(claims.generation, 0)

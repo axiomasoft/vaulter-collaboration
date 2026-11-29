@@ -28,6 +28,6 @@ final readonly class HubRenewController
     {
         HubProtocol::require($request);
 
-        return HubProtocol::mark(new JsonResponse($this->checks->renew(ResolveCollaborationCall::call($request), $request->input('room'))));
+        return HubProtocol::mark(new JsonResponse($this->checks->renew(ResolveCollaborationCall::call($request), $request->input('room'), $request->input('session_id'))));
     }
 }
