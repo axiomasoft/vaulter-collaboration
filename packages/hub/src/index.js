@@ -332,7 +332,7 @@ export function createHooks({ backend = backendModule, log = console, persistenc
     }
 
     // The expiry timer and the renewal are armed once the live connection is known (connected).
-    return { token, room: documentName, mode: readOnly && strict ? 'ro' : claims.scope === 'read' ? 'ro' : result.mode, readOnly, protocol, userId: claims.sub, principal: { type: claims.sub_type, id: claims.sub }, binding: { protocol: claims.protocol, stateFormat: claims.state_format, schemaVersion: claims.schema_version, generation: claims.generation }, exp, tenant, controlMark, ...(strict ? { profile: 'strict' } : {}), ...(clientSession ? { clientSession } : {}), ...(traceparent ? { traceparent } : {}) }
+    return { token, room: documentName, mode: readOnly && strict ? 'ro' : claims.scope === 'read' ? 'ro' : result.mode, readOnly, protocol, userId: claims.sub, principal: { type: claims.sub_type, id: claims.sub }, binding: { protocol: claims.protocol, stateFormat: claims.state_format, schemaVersion: claims.schema_version, generation: claims.generation }, exp, tenant, controlMark, ...(strict ? { profile: 'strict' } : {}), ...(clientSession ? { clientSession } : {}), ...(claims.session_id ? { sessionId: claims.session_id } : {}), ...(traceparent ? { traceparent } : {}) }
   }
 
   /**

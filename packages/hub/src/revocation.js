@@ -321,7 +321,9 @@ export function createRevocation({
 
     try {
       try {
-        result = await backend.renew({ token: entry.context?.token, room: entry.documentName }, { ...backendOptions, timeoutMs: policy.attemptTimeoutMs })
+        const { token, sessionId } = entry.context ?? {}
+        result = await backend.renew({ token, room: entry.documentName, ...(sessionId ? { sessionId } : {}) },
+          { ...backendOptions, timeoutMs: policy.attemptTimeoutMs })
       } catch (error) {
         result = { ok: false, status: null, code: 'network', retryAfterMs: null, error }
       }

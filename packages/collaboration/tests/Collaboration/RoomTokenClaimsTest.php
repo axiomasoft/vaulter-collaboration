@@ -8,9 +8,12 @@ use Vaulter\Collaboration\CollaborationCall;
 use Vaulter\Collaboration\CollaborationCallResolver;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Exceptions\CollaborationConfigException;
+use Vaulter\Collaboration\HocuspocusCollaborationDriver;
 use Vaulter\Collaboration\RoomTokens;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
 use Vaulter\Collaboration\Tests\Support\Revocation;
+use Vaulter\Documents\Data\Collaboration\CollaborationGrant;
+use Vaulter\Documents\Data\Collaboration\CollaborationMode;
 use Vaulter\Testing\Fixtures\TestUser;
 use Vaulter\ValueObjects\Access\ActorRef;
 
@@ -262,4 +265,41 @@ it('reads the issuer from the server configuration, never from the request host'
     config()->set('app.url', Hub::ISSUER);
 
     expect(($this->verify)($token))->toBeInstanceOf(CollaborationCall::class);
+});
+
+it('renews only the bound build session and preserves its binding in a newly signed token', function (): void {
+    $build = 'review-'.str_repeat('a', 40).'-test';
+    $grant = new CollaborationGrant(
+        nodeId: (string) $this->node->getKey(),
+        driveId: (string) $this->node->drive_id,
+        tenant: null,
+        principal: new ActorRef(type: (new TestUser)->getMorphClass(), id: '1'),
+        mode: CollaborationMode::Write,
+        generation: 0,
+        schemaVersion: 1,
+        documentType: 'vaulter/rich-text',
+        protocol: 'yjs',
+        stateFormat: 'yjs-update-v1',
+        notAfter: now()->getTimestamp() + 300,
+    )->forClientBuild($build);
+    $token = app(HocuspocusCollaborationDriver::class)->issueSession($grant)->token;
+    $issued = ($this->verify)($token);
+    $id = $issued->sessionId;
+    expect($id)->toBeString()
+        ->and($issued->clientBuild)->toBe($build)
+        ->and($issued->ref->nodeId)->toBe($grant->nodeId)
+        ->and($issued->ref->epoch)->toBe($grant->generation);
+    $body = ['room' => Hub::room($this->node)];
+
+    Hub::call('renew', $body, $token)->assertForbidden()->assertJsonMissingPath('token');
+    Hub::call('renew', $body + ['session_id' => 'd2f72101-5c68-4dd3-8f4c-25329b2bf769'], $token)
+        ->assertForbidden()->assertJsonMissingPath('token');
+    $renewed = Hub::call('renew', $body + ['session_id' => $id], $token)->assertOk()->json('token');
+    $call = ($this->verify)($renewed);
+
+    expect($call->sessionId)->toBe($id)
+        ->and($call->clientBuild)->toBe($build)
+        ->and($call->jti)->not->toBe($issued->jti)
+        ->and($call->principal)->toEqual($issued->principal)
+        ->and($call->ref)->toEqual($issued->ref);
 });

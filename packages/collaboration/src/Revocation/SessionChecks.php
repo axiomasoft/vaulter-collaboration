@@ -56,8 +56,12 @@ final readonly class SessionChecks
      *
      * @return array{token: string, room: string, generation: int, scope: string, mode: string, exp: int, jti: string, permissions_version: array{drive: int, global: int}}
      */
-    public function renew(CollaborationCall $call, mixed $room): array
+    public function renew(CollaborationCall $call, mixed $room, mixed $sessionId = null): array
     {
+        if ($call->sessionId !== $sessionId) {
+            throw PermissionDeniedException::forAbility(Ability::View->value);
+        }
+
         $opened = $this->hub->open($call, $room);
         if ($opened->ability === null) {
             $this->metrics->counter(name: 'vaulter_collab_token_renewals_total', labels: ['outcome' => 'denied']);
@@ -76,6 +80,8 @@ final readonly class SessionChecks
             protocol: $opened->grant->protocol,
             stateFormat: $opened->grant->stateFormat,
             notAfter: $opened->grant->notAfter,
+            sessionId: $call->sessionId,
+            clientBuild: $call->clientBuild,
         );
         $this->metrics->counter(name: 'vaulter_collab_token_renewals_total', labels: ['outcome' => $minted['scope']]);
 

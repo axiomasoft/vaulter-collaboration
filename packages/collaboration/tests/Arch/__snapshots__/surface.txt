@@ -4,15 +4,18 @@
 Vaulter\Collaboration\CollaborationCall api since 1.0 final readonly class
   public const string SCOPE_READ = 'read'
   public const string SCOPE_WRITE = 'write'
+  public ?string $clientBuild
   public int $expiresAt
   public string $jti
   public string $mode
   public Vaulter\Collaboration\Revocation\PermissionVersion $permissionsVersion
   public Vaulter\ValueObjects\Access\ActorRef $principal
+  public ?string $profile
   public string $protocol
   public Vaulter\Collaboration\Data\RoomRef $ref
   public string $room
   public int $schemaVersion
+  public ?string $sessionId
   public string $stateFormat
   public ?string $tenant
   public function mayStore(): bool
@@ -267,7 +270,8 @@ Vaulter\Collaboration\RoomOwnership spi:call since 1.0 final readonly class
   public function protocol(Vaulter\Documents\State\LockedDocumentState $document): string
 
 Vaulter\Collaboration\RoomTokens spi:call since 1.0 final readonly class
-  public function mint(Vaulter\ValueObjects\Access\ActorRef $principal, string $documentId, string $driveId, ?string $tenant, int $generation, int $schemaVersion, bool $writable, string $protocol, string $stateFormat, int $notAfter): array
+  public function isCurrent(Vaulter\Collaboration\CollaborationCall $call): bool
+  public function mint(Vaulter\ValueObjects\Access\ActorRef $principal, string $documentId, string $driveId, ?string $tenant, int $generation, int $schemaVersion, bool $writable, string $protocol, string $stateFormat, int $notAfter, ?string $profile = null, ?string $sessionId = null, ?string $clientBuild = null): array
   public function verify(?string $token, string $protocol): ?Vaulter\Collaboration\CollaborationCall
 
 Vaulter\Collaboration\Schema\CollaborationSchemaSets spi:call since 1.0 final class implements Packman\Schema\Contracts\Migration\SchemaSetProvider

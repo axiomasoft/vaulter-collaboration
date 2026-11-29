@@ -8,6 +8,7 @@ use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use Packman\Config\Data\SecretRef;
 use Throwable;
@@ -200,6 +201,12 @@ final readonly class CollaborationCallResolver
         $jti = $claims['jti'] ?? null;
         $exp = $claims['exp'] ?? null;
         $profile = $claims['profile'] ?? null;
+        $sessionId = $claims['session_id'] ?? null;
+        $clientBuild = $claims['client_build'] ?? null;
+        if (($sessionId !== null || $clientBuild !== null)
+            && (!is_string($sessionId) || !Str::isUuid($sessionId) || !is_string($clientBuild) || $clientBuild === '')) {
+            return null;
+        }
         $version = PermissionVersion::fromClaim($claims['permissions_version'] ?? null);
 
         if (!is_string($room) || !is_string($subject) || $subject === ''
@@ -233,6 +240,8 @@ final readonly class CollaborationCallResolver
             jti: $jti,
             expiresAt: $exp,
             profile: $profile,
+            sessionId: $sessionId,
+            clientBuild: $clientBuild,
         );
     }
 

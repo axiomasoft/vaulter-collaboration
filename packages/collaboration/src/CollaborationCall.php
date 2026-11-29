@@ -46,6 +46,8 @@ final readonly class CollaborationCall
         public string $jti,
         public int $expiresAt,
         public ?string $profile = null,
+        public ?string $sessionId = null,
+        public ?string $clientBuild = null,
     ) {}
 
     /** A read-only token never drives a write, whatever the live rights are. */
