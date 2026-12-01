@@ -88,8 +88,12 @@ it('makes the adapter kit fail when the DTO hides a credential escape', function
     'long expiry' => ['notAfter', 1300],
 ]);
 
-it('exposes overridable ControlTransport, DrainWaiter and HostUserResolver SPIs', function (): void {
+it('exposes overridable ControlTransport, DrainWaiter and HostUserResolver SPIs without converting transient host bindings to singletons', function (): void {
+    app()->bind(\Vaulter\Collaboration\Revocation\ControlTransport::class, static fn (): \Vaulter\Collaboration\Revocation\ControlTransport => new \Vaulter\Collaboration\Revocation\Transports\NoControlTransport);
+
     expect(app()->bound(\Vaulter\Collaboration\Revocation\ControlTransport::class))->toBeTrue()
+        ->and(app()->isShared(\Vaulter\Collaboration\Revocation\ControlTransport::class))->toBeFalse()
+        ->and(app(\Vaulter\Collaboration\Revocation\ControlTransport::class))->not->toBe(app(\Vaulter\Collaboration\Revocation\ControlTransport::class))
         ->and(app()->bound(\Vaulter\Collaboration\Drain\DrainWaiter::class))->toBeTrue()
         ->and(app()->bound(\Vaulter\Collaboration\Contracts\HostUserResolver::class))->toBeTrue();
 });
