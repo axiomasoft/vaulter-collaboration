@@ -87,3 +87,9 @@ it('makes the adapter kit fail when the DTO hides a credential escape', function
     'other protocol' => ['protocol', 'foreign'],
     'long expiry' => ['notAfter', 1300],
 ]);
+
+it('exposes overridable ControlTransport, DrainWaiter and HostUserResolver SPIs', function (): void {
+    expect(app()->bound(\Vaulter\Collaboration\Revocation\ControlTransport::class))->toBeTrue()
+        ->and(app()->bound(\Vaulter\Collaboration\Drain\DrainWaiter::class))->toBeTrue()
+        ->and(app()->bound(\Vaulter\Collaboration\Contracts\HostUserResolver::class))->toBeTrue();
+});
