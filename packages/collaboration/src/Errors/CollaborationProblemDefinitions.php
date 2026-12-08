@@ -32,5 +32,6 @@ final class CollaborationProblemDefinitions implements ProblemDefinitionProvider
         yield new ProblemDefinition(code: CollaborationErrorCode::EpochMismatch, type: self::URN_PREFIX.CollaborationErrorCode::EpochMismatch->value, defaultStatus: 409, title: 'Epoch mismatch', retryable: true, category: ErrorCategory::Conflict);
         yield new ProblemDefinition(code: CollaborationErrorCode::ProtocolMismatch, type: self::URN_PREFIX.CollaborationErrorCode::ProtocolMismatch->value, defaultStatus: 409, title: 'Protocol mismatch', retryable: false, category: ErrorCategory::Conflict);
         yield new ProblemDefinition(code: CollaborationErrorCode::Draining, type: self::URN_PREFIX.CollaborationErrorCode::Draining->value, defaultStatus: 503, title: 'Draining', retryable: true, category: ErrorCategory::Unavailable);
+        yield new ProblemDefinition(code: CollaborationErrorCode::PermissionsStale, type: self::URN_PREFIX.CollaborationErrorCode::PermissionsStale->value, defaultStatus: 409, title: 'Permissions stale', retryable: true, category: ErrorCategory::Conflict);
     }
 }

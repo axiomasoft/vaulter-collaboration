@@ -26,7 +26,7 @@ final readonly class CommandActor
                 throw new InvalidArgumentException('Invalid collaboration command scope.');
             }
         }
-        if ($principal->id === null || $principal->type === null || ($tenant !== null && (string) (int) $tenant !== $tenant)) {
+        if ($principal->id === null || $principal->type === null || ($tenant !== null && ($tenant === '' || strlen($tenant) > 64))) {
             throw new InvalidArgumentException('Invalid collaboration command principal or tenant.');
         }
     }

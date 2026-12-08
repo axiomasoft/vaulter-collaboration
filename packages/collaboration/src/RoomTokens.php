@@ -44,13 +44,15 @@ final readonly class RoomTokens
 
     public function isCurrent(CollaborationCall $call): bool
     {
-        return !$call->permissionsVersion->olderThan($this->versions->current($call->ref->driveId));
+        return !$call->permissionsVersion->olderThan(
+            $this->versions->current($call->ref->driveId, $call->ref->nodeId, $call->principal),
+        );
     }
 
     /**
      * @throws CollaborationConfigException without a usable key set or issuer
      *
-     * @return array{token: string, room: string, exp: int, jti: string, scope: string, permissions_version: array{drive: int, global: int}}
+     * @return array{token: string, room: string, exp: int, jti: string, scope: string, permissions_version: array{drive: int, node: int, subject: int, global: int}}
      */
     public function mint(ActorRef $principal, string $documentId, string $driveId, ?string $tenant, int $generation, int $schemaVersion, bool $writable, string $protocol, string $stateFormat, int $notAfter, ?string $profile = null, ?string $sessionId = null, ?string $clientBuild = null): array
     {
@@ -63,7 +65,7 @@ final readonly class RoomTokens
         $issuer = $this->config->hubIssuer() ?? throw CollaborationConfigException::missingIssuer();
         $room = $this->config->room($driveId, $documentId, $generation);
         $scope = $writable ? CollaborationCall::SCOPE_WRITE : CollaborationCall::SCOPE_READ;
-        $version = $this->versions->current($driveId)->toClaim();
+        $version = $this->versions->current($driveId, $documentId, $principal)->toClaim();
         $issuedAt = Carbon::now()->getTimestamp();
         $exp = min($issuedAt + $this->config->hubTokenTtl(), $notAfter);
         $protocol = $protocol === 'yjs' ? CollaborationOptions::JWT_PROTOCOL : $protocol;

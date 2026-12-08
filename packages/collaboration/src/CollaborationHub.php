@@ -8,11 +8,13 @@ use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
+use Vaulter\Collaboration\Exceptions\CollaborationPermissionsStaleException;
 use Vaulter\Collaboration\Exceptions\CollaborationSeedConflictException;
 use Vaulter\Collaboration\Persistence\AppendResult;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\Persistence\UpdateLog;
+use Vaulter\Collaboration\Revocation\PermissionVersion;
 use Vaulter\Collaboration\Revocation\PermissionVersions;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Access\CollaborationAccessPolicy;
@@ -133,8 +135,27 @@ final readonly class CollaborationHub
             driveActive: $decision->driveActive,
             userId: Identity::stringify($call->principal->id),
             grant: $grant,
-            permissionsStale: $call->permissionsVersion->olderThan($this->versions->current($ref->driveId)),
+            permissionsStale: $call->permissionsVersion->olderThan(
+                $this->versions->current($ref->driveId, $ref->nodeId, $call->principal),
+            ),
         );
+    }
+
+    /**
+     * Assert a caller-supplied 4-tuple permissions version fence (`pv`) has not been superseded.
+     *
+     * @throws CollaborationPermissionsStaleException when drive, node, subject, or global advanced
+     */
+    public function assertFreshPermissionsVersion(CollaborationCall $call, ?PermissionVersion $fenced = null): void
+    {
+        if ($fenced === null) {
+            return;
+        }
+
+        $current = $this->versions->current($call->ref->driveId, $call->ref->nodeId, $call->principal);
+        if ($fenced->olderThan($current)) {
+            throw new CollaborationPermissionsStaleException($fenced, $current);
+        }
     }
 
     /**
@@ -142,27 +163,30 @@ final readonly class CollaborationHub
      * subject who cannot see the document gets the same 404 as a document that does not exist. The seed (an update
      * with a seed state version) is appended only as the first record of a generation without checkpoint.
      *
-     * @throws NodeNotFoundException               the subject cannot see the document (or it is gone)
-     * @throws PermissionDeniedException           the room may not write now
-     * @throws CollaborationEpochMismatchException the update is of another generation than the room's or the document's
-     * @throws CollaborationSeedConflictException  a seed over a log that is no longer empty, or over newer JSON
+     * @throws NodeNotFoundException                  the subject cannot see the document (or it is gone)
+     * @throws PermissionDeniedException              the room may not write now
+     * @throws CollaborationEpochMismatchException    the update is of another generation than the room's or the document's
+     * @throws CollaborationSeedConflictException     a seed over a log that is no longer empty, or over newer JSON
+     * @throws CollaborationPermissionsStaleException a fenced pv tuple is older than current effective permissions
      */
-    public function append(HubRoom $room, CollaborationCall $call, UpdateEnvelope $update): AppendResult
+    public function append(HubRoom $room, CollaborationCall $call, UpdateEnvelope $update, ?PermissionVersion $fencedPv = null): AppendResult
     {
         $this->assertVisible($room, $call);
         if (!$room->writable) {
             throw PermissionDeniedException::forAbility(Ability::Edit->value);
         }
+        $this->assertFreshPermissionsVersion($call, $fencedPv);
         if ($update->generation !== $call->ref->epoch) {
             throw new CollaborationEpochMismatchException(expected: $update->generation, actual: $room->grant->generation);
         }
 
-        return $this->log->append($call->ref->nodeId, $update, function () use ($call): void {
+        return $this->log->append($call->ref->nodeId, $update, function () use ($call, $fencedPv): void {
             // UpdateLog invokes this after T → N → D locks, inside the append transaction.
             $current = $this->open($call, $call->room);
             if (!$current->writable) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
+            $this->assertFreshPermissionsVersion($call, $fencedPv);
         });
     }
 
@@ -230,24 +254,26 @@ final readonly class CollaborationHub
             $locked = $this->state->lock($call->ref->nodeId);
             $this->assertWrite($call, $locked);
 
-            return $this->ownership->bindBrowser($locked, (int) $call->tenant, $this->subject($call), $session);
+            return $this->ownership->bindBrowser($locked, $call->tenant, $this->subject($call), $session);
         });
     }
 
     public function appendFenced(
-        CollaborationCall $call, UpdateEnvelope $update, string $owner, int $fence, int $base, ?string $session, ?int $clientId, bool $receiptOnly,
+        CollaborationCall $call, UpdateEnvelope $update, string $owner, int $fence, int $base, ?string $session, ?int $clientId, bool $receiptOnly, ?PermissionVersion $fencedPv = null,
     ): AppendResult {
         if ($update->generation !== $call->ref->epoch) {
             throw new CollaborationEpochMismatchException(expected: $update->generation, actual: $call->ref->epoch);
         }
+        $this->assertFreshPermissionsVersion($call, $fencedPv);
 
-        return $this->log->appendFenced($call->ref->nodeId, $update, $owner, $fence, $base, function (LockedDocumentState $locked) use ($call, $update, $session, $clientId): void {
+        return $this->log->appendFenced($call->ref->nodeId, $update, $owner, $fence, $base, function (LockedDocumentState $locked) use ($call, $update, $session, $clientId, $fencedPv): void {
             $this->assertWrite($call, $locked);
+            $this->assertFreshPermissionsVersion($call, $fencedPv);
             if ($update->origin === 'client') {
                 if ($session === null || $clientId === null || $update->seedStateVersion !== null) {
                     throw new RoomWriteConflict('client_id_conflict');
                 }
-                $this->ownership->assertBrowser($locked, (int) $call->tenant, $this->subject($call), $session, $clientId);
+                $this->ownership->assertBrowser($locked, $call->tenant, $this->subject($call), $session, $clientId);
             }
         }, receiptOnly: $receiptOnly);
     }

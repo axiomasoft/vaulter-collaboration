@@ -9,12 +9,14 @@ use Packman\Attributes\Internal;
 use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Events\SinkWriter;
+use Vaulter\Support\Identity;
+use Vaulter\ValueObjects\Access\ActorRef;
 
 /**
  * The permission versions of v_collaboration_permission_versions: one monotonic counter per scope key,
- * `drive:<id>` or `global`. A missing row is version 0. Only {@see PermissionVersionSink} increments, in the
- * transaction of the drive's effective-permissions event, so a version never moves without the change it counts and
- * never moves back.
+ * `drive:<id>`, `node:<id>`, `subject:<type>:<id>`, or `global`. A missing row is version 0. Only
+ * {@see PermissionVersionSink} increments, in the transaction of the drive's permission event, so a
+ * version never moves without the change it counts and never moves back.
  */
 #[Internal]
 final readonly class PermissionVersions
@@ -35,15 +37,42 @@ final readonly class PermissionVersions
         return $driveId === null || $driveId === '' ? self::GLOBAL : 'drive:'.$driveId;
     }
 
-    /** The current pair of a drive: its own version and the global one. */
-    public function current(string $driveId): PermissionVersion
+    /** The scope key of a node, or null for none. */
+    public static function nodeKey(int|string|null $nodeId): ?string
+    {
+        $id = $nodeId === null ? '' : Identity::stringify($nodeId);
+
+        return $id === '' ? null : 'node:'.$id;
+    }
+
+    /** The scope key of a subject (`subject:<type>:<id>`), or null for incomplete identities. */
+    public static function subjectKey(?string $type, int|string|null $id): ?string
+    {
+        $idString = $id === null ? '' : Identity::stringify($id);
+        if ($type === null || $type === '' || $idString === '') {
+            return null;
+        }
+
+        return 'subject:'.$type.':'.$idString;
+    }
+
+    /** The current 4-vector permission version for drive, optional node, optional subject, and global. */
+    public function current(string $driveId, int|string|null $nodeId = null, ?ActorRef $subject = null): PermissionVersion
     {
         $drive = self::key($driveId);
+        $node = self::nodeKey($nodeId);
+        $subjectKey = $subject instanceof ActorRef ? self::subjectKey($subject->type, $subject->id) : null;
+        $keys = array_values(array_unique(array_filter([$drive, $node, $subjectKey, self::GLOBAL], static fn (?string $key): bool => $key !== null)));
         $rows = $this->database->connection()->table($this->tables->table(self::TABLE))
-            ->whereIn('scope_key', [$drive, self::GLOBAL])
+            ->whereIn('scope_key', $keys)
             ->pluck('version', 'scope_key');
 
-        return new PermissionVersion(drive: self::counter($rows[$drive] ?? null), global: self::counter($rows[self::GLOBAL] ?? null));
+        return new PermissionVersion(
+            drive: self::counter($rows[$drive] ?? null),
+            global: self::counter($rows[self::GLOBAL] ?? null),
+            node: $node !== null ? self::counter($rows[$node] ?? null) : 0,
+            subject: $subjectKey !== null ? self::counter($rows[$subjectKey] ?? null) : 0,
+        );
     }
 
     /** The current version of one scope key. */

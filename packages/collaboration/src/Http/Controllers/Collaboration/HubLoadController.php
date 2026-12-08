@@ -24,7 +24,9 @@ final readonly class HubLoadController
     {
         HubProtocol::require($request);
         $call = ResolveCollaborationCall::call($request);
+        $fencedPv = HubProtocol::permissionsVersion($request);
         $room = $this->hub->open($call, $request->input('room'));
+        $this->hub->assertFreshPermissionsVersion($call, $fencedPv);
 
         return HubProtocol::mark(new JsonResponse($this->hub->loadLog($room, $call)));
     }

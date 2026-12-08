@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import * as backendModule from './backend.js'
 import { isWriteMessage } from './limits.js'
 import { ACCESS, createRegistry } from './registry.js'
@@ -443,29 +444,80 @@ export function createRevocation({
     const driveId = message?.scope === 'global' || message?.drive_id === null || message?.drive_id === undefined
       ? null
       : String(message.drive_id)
+    const nodeId = message?.node_id === null || message?.node_id === undefined ? null : String(message.node_id)
 
-    registry.noteControl(driveId)
+    registry.noteControl(driveId, {
+      nodeId,
+      subjectType: message?.subject_type ?? null,
+      subjectId: message?.subject_id ?? null,
+      scope: message?.scope ?? null,
+      permissionsVersion: message?.permissions_version ?? null,
+    })
 
     if (message?.type === 'revoke_subject') {
       const { subject_id: id, subject_type: type } = message
+
       return coalesced(JSON.stringify([driveId, type, id]), () => recheck(registry.forSubject(id)
         .filter((entry) => entry.subjectType === type && (driveId === null || entry.driveId === driveId))))
+    }
+    if (message?.scope === 'node' && nodeId !== null) {
+      return coalesced(`node:${nodeId}`, () => recheck(registry.forDocument(nodeId)))
     }
 
     return coalesced(driveId === null ? '*' : `drive:${driveId}`, () => recheck(registry.forDrive(driveId)))
   }
 
   /**
+   * Re-check after document load when a control event or newer pv landed between onAuthenticate
+   * and afterLoadDocument (prevents delayed document visibility after concurrent revocation).
+   */
+  async function afterLoadDocument({ connection = null, context = null, documentName = '' } = {}) {
+    const check = registry.afterLoadDocument({ connection, context, documentName })
+    if (!check.stale) {
+      return { stale: false, rechecked: false }
+    }
+    if (check.entry && live(check.entry) && check.entry.access !== ACCESS.NONE) {
+      await recheck([check.entry])
+
+      return { stale: true, rechecked: true, access: check.entry.access }
+    }
+    if (typeof context?.token !== 'string' || context.token === '') {
+      return { stale: true, rechecked: false }
+    }
+    const { outcome } = await withRetry(
+      ({ timeoutMs }) => backend.recheck({ connections: [{ id: crypto.randomUUID(), token: context.token }] }, { ...backendOptions, timeoutMs }),
+      { policy, clock, sleep, random },
+    )
+    if (outcome?.ok !== true || !Array.isArray(outcome.results) || outcome.results.length === 0) {
+      return { stale: true, rechecked: false }
+    }
+    const result = outcome.results[0]
+    if (result?.access === ACCESS.NONE) {
+      const close = NONE_CLOSE[result.reason] ?? FORBIDDEN
+      if (connection) {
+        closeConnection(connection, close)
+      }
+
+      throw Object.assign(new Error(close.reason), { code: close.code, reason: close.reason })
+    }
+    if (result?.access !== ACCESS.WRITE) {
+      enforceReadOnly({ context, connection })
+    }
+
+    return { stale: true, rechecked: true, access: result?.access ?? ACCESS.READ }
+  }
+
+  /**
    * A live connection (the `connected` hook): registered, its expiry and renewal armed, and
-   * rechecked at once when a control message for its drive went by since it authenticated
-   * (`context.controlMark`, a registry mark taken before the backend call).
+   * rechecked at once when a control message for its drive/node/subject/global went by since it
+   * authenticated (`context.controlMark`, a registry mark taken before the backend call).
    */
   function track({ connection, context, documentName }) {
     const entry = registry.register({ connection, context, documentName })
 
     arm(entry)
 
-    if (live(entry) && entry.access !== ACCESS.NONE && registry.controlledSince(entry.driveId, context?.controlMark)) {
+    if (live(entry) && entry.access !== ACCESS.NONE && registry.controlledSince(entry, context?.controlMark)) {
       run(recheck([entry]))
     }
 
@@ -533,6 +585,7 @@ export function createRevocation({
     disconnected,
     control,
     recheck,
+    afterLoadDocument,
     renew,
     beforeMessage,
     mayWrite,

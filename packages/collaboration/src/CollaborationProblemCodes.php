@@ -8,6 +8,7 @@ use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Exceptions\CollaborationCheckpointConflictException;
 use Vaulter\Collaboration\Exceptions\CollaborationDrainingException;
 use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
+use Vaulter\Collaboration\Exceptions\CollaborationPermissionsStaleException;
 use Vaulter\Collaboration\Exceptions\CollaborationProtocolMismatchException;
 use Vaulter\Collaboration\Exceptions\CollaborationSeedConflictException;
 use Vaulter\Collaboration\Exceptions\CollaborationUpdateMismatchException;
@@ -39,6 +40,7 @@ final class CollaborationProblemCodes implements ProblemCodeSource
             // A managed disable drains the log: the hub keeps the update and repeats it after the flag is released.
             'collaboration_draining' => new ProblemSpec(503, CollaborationDrainingException::class, Retryable::WithBackoff),
             'collaboration_epoch_mismatch' => new ProblemSpec(409, CollaborationEpochMismatchException::class, Retryable::AfterRefetch, ReceiptPolicy::Cacheable),
+            'collaboration_permissions_stale' => new ProblemSpec(409, CollaborationPermissionsStaleException::class, Retryable::AfterRefetch),
             // Protocol 2: a deployment mismatch and a refused update are answered the same however often they are sent.
             'collaboration_protocol_mismatch' => new ProblemSpec(409, CollaborationProtocolMismatchException::class),
             'collaboration_room_conflict' => new ProblemSpec(409, RoomWriteConflict::class, Retryable::AfterRefetch),

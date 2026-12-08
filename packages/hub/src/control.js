@@ -121,8 +121,15 @@ export function parseControlMessage(raw) {
   if (!SCOPES.includes(scope)) {
     return { ok: false, reason: 'scope' }
   }
-  if (message.permissions_version !== undefined && !(Number.isInteger(message.permissions_version) && message.permissions_version >= 0)) {
+  const pv = message.permissions_version
+  const validPvVector = pv !== null && typeof pv === 'object' && !Array.isArray(pv)
+    && ['drive', 'node', 'subject', 'global'].every((k) => Number.isInteger(pv[k]) && pv[k] >= 0)
+  if (pv !== undefined && !(Number.isInteger(pv) && pv >= 0) && !validPvVector) {
     return { ok: false, reason: 'permissions_version' }
+  }
+  const nodeId = message.node_id
+  if (nodeId !== undefined && nodeId !== null && !(typeof nodeId === 'string' && nodeId.length >= 1 && nodeId.length <= 191)) {
+    return { ok: false, reason: 'node_id' }
   }
 
   if (message.type === 'revoke_subject'
@@ -137,8 +144,9 @@ export function parseControlMessage(raw) {
       v: CONTROL_VERSION,
       drive_id: driveId === null || driveId === undefined ? null : String(driveId),
       scope,
-      permissions_version: message.permissions_version ?? null,
+      permissions_version: pv ?? null,
       at: typeof message.at === 'string' ? message.at : null,
+      ...(typeof nodeId === 'string' && nodeId !== '' ? { node_id: nodeId } : {}),
       ...(message.type === 'revoke_subject' ? {
         type: message.type, subject_id: message.subject_id, subject_type: message.subject_type,
       } : {}),

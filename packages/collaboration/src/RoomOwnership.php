@@ -52,7 +52,7 @@ final readonly class RoomOwnership
             return $head;
         }
         $protocol = $this->protocol($document);
-        $supportsTenant = $document->tenantId === null || (string) (int) $document->tenantId === $document->tenantId;
+        $supportsTenant = $document->tenantId === null || ($document->tenantId !== '' && strlen($document->tenantId) <= 64);
         $profile = $strict && (($supportsTenant && $protocol === 'yjs/2') || $protocol === $nativeProtocol)
             && $document->writeMode === 'journal' ? 'strict' : 'standard';
         $now = $this->log->leaseClock();
@@ -155,12 +155,12 @@ final readonly class RoomOwnership
 
     /** Allocate once per browser document, retaining the binding across token renewals and process handoff. */
     #[Internal]
-    public function bindBrowser(LockedDocumentState $document, int $tenant, string $subject, string $session): int
+    public function bindBrowser(LockedDocumentState $document, int|string|null $tenant, string $subject, string $session): int
     {
         $this->strictHead($document);
         $row = $this->clientIds($document)->where('session_id', $session)->first(['client_id', 'tenant_id', 'effective_subject', 'writer_kind']);
         if ($row !== null) {
-            if ($row->writer_kind !== 'browser' || LogTables::int($row->tenant_id) !== $tenant || $row->effective_subject !== $subject) {
+            if ($row->writer_kind !== 'browser' || !$this->tenantMatches($row->tenant_id, $tenant) || $row->effective_subject !== $subject) {
                 throw new RoomWriteConflict('client_id_conflict');
             }
 
@@ -175,10 +175,10 @@ final readonly class RoomOwnership
     }
 
     #[Internal]
-    public function assertBrowser(LockedDocumentState $document, int $tenant, string $subject, string $session, int $id): void
+    public function assertBrowser(LockedDocumentState $document, int|string|null $tenant, string $subject, string $session, int $id): void
     {
         if ($id < 0x80000000 || !$this->clientIds($document)->where([
-            'tenant_id' => $tenant, 'effective_subject' => $subject, 'session_id' => $session, 'client_id' => $id, 'writer_kind' => 'browser',
+            'tenant_id' => $this->tenantKey($tenant), 'effective_subject' => $subject, 'session_id' => $session, 'client_id' => $id, 'writer_kind' => 'browser',
         ])->exists()) {
             throw new RoomWriteConflict('client_id_conflict');
         }
@@ -186,7 +186,7 @@ final readonly class RoomOwnership
 
     /** @param list<int> $historical */
     #[Internal]
-    public function allocateServer(LockedDocumentState $document, int $tenant, string $owner, array $historical): int
+    public function allocateServer(LockedDocumentState $document, int|string|null $tenant, string $owner, array $historical): int
     {
         foreach ($historical as $id) {
             $this->insertClientId($document, $id, $tenant, 'historical', null, null);
@@ -211,14 +211,14 @@ final readonly class RoomOwnership
         return $this->log->rows('collaboration_client_ids', $document->documentId, $document->generation);
     }
 
-    private function insertClientId(LockedDocumentState $document, int $id, int $tenant, string $kind, ?string $subject, ?string $session): void
+    private function insertClientId(LockedDocumentState $document, int $id, int|string|null $tenant, string $kind, ?string $subject, ?string $session): void
     {
         $table = $this->log->table('collaboration_client_ids');
         $row = [
             'document_id' => Identity::key($document->documentId),
             'generation' => $document->generation,
             'client_id' => $id,
-            'tenant_id' => $tenant,
+            'tenant_id' => $this->tenantKey($tenant),
             'writer_kind' => $kind,
             'effective_subject' => $subject,
             'session_id' => $session,
@@ -228,6 +228,26 @@ final readonly class RoomOwnership
         } else {
             $table->insert($row);
         }
+    }
+
+    private function tenantKey(int|string|null $tenant): ?string
+    {
+        if ($tenant === null) {
+            return null;
+        }
+        $key = (string) $tenant;
+
+        return $key === '' ? null : $key;
+    }
+
+    private function tenantMatches(mixed $stored, int|string|null $tenant): bool
+    {
+        $expected = $this->tenantKey($tenant);
+        if ($stored === null) {
+            return $expected === null;
+        }
+
+        return $expected !== null && Identity::stringify($stored) === $expected;
     }
 
     private function setOwner(LockedDocumentState $document, ?string $owner, int $fence, ?Carbon $expires): Head

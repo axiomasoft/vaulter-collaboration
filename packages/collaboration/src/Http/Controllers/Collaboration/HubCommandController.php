@@ -12,6 +12,7 @@ use Illuminate\Validation\ValidationException;
 use JsonException;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Exceptions\CollaborationPermissionsStaleException;
 use Vaulter\Collaboration\Exceptions\CollaborationUpdateTooLargeException;
 use Vaulter\Collaboration\HocuspocusCollaborationDriver;
 use Vaulter\Collaboration\Http\Support\HubProtocol;
@@ -21,6 +22,8 @@ use Vaulter\Collaboration\Persistence\LogSnapshot;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\Persistence\UpdateLog;
+use Vaulter\Collaboration\Revocation\PermissionVersion;
+use Vaulter\Collaboration\Revocation\PermissionVersions;
 use Vaulter\Collaboration\RoomOwnership;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\State\CollaborativeState;
@@ -38,6 +41,7 @@ final readonly class HubCommandController
         private UpdateLog $updates,
         private CollaborationOptions $options,
         private HocuspocusCollaborationDriver $driver,
+        private ?PermissionVersions $versions = null,
     ) {}
 
     public function __invoke(Request $request): JsonResponse
@@ -76,7 +80,7 @@ final readonly class HubCommandController
                     throw $this->invalid('historical_client_ids');
                 }
                 $ids = array_map(fn (mixed $id): int => $this->position($id, 'historical_client_ids', min: 1, max: 0xFFFFFFFF), $ids);
-                $result['server_client_id'] = $this->rooms->allocateServer($doc, (int) $doc->tenantId, $owner, $ids);
+                $result['server_client_id'] = $this->rooms->allocateServer($doc, $doc->tenantId, $owner, $ids);
             }
 
             return $result;
@@ -188,15 +192,22 @@ final readonly class HubCommandController
     {
         $document = $request->input('document_id');
         $generation = $this->position($request->input('generation'), 'generation');
+        $fencedPv = HubProtocol::permissionsVersion($request);
         if (!is_string($document) || $document === '' || strlen($document) > 64
             || (!ctype_digit($document) && !Str::isUuid($document) && !Str::isUlid($document))) {
             throw $this->invalid('document_id');
         }
-        $result = $this->db->transaction(function () use ($document, $generation, $operation): array {
+        $result = $this->db->transaction(function () use ($document, $generation, $operation, $fencedPv): array {
             $locked = $this->state->lockByDocumentId($document) ?? throw new RoomWriteConflict('resource_unavailable');
             $this->rooms->assertGeneration($locked, $generation);
             if ($this->rooms->protocol($locked) !== $this->driver->version()) {
                 throw new RoomWriteConflict('unsupported_protocol');
+            }
+            if ($fencedPv instanceof PermissionVersion && $this->versions instanceof PermissionVersions) {
+                $current = $this->versions->current($locked->driveId, $locked->nodeId);
+                if ($fencedPv->olderThan($current)) {
+                    throw new CollaborationPermissionsStaleException($fencedPv, $current);
+                }
             }
 
             return $operation($locked);

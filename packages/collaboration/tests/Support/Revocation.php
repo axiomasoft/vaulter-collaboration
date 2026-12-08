@@ -22,6 +22,7 @@ use Vaulter\Drive\Models\Node;
 use Vaulter\Drive\Testing\Drive\DriveTestHelpers;
 use Vaulter\Events\Outbox\OutboxRelay;
 use Vaulter\Testing\Fixtures\TestUser;
+use Vaulter\ValueObjects\Access\ActorRef;
 
 /**
  * Fixtures of the revocation tests: a document whose subject holds its rights through a grant on the folder above it
@@ -56,9 +57,15 @@ final class Revocation
         return new Subject((new TestUser)->getMorphClass(), $actorId);
     }
 
-    public static function versions(Node $node): PermissionVersion
+    public static function versions(Node $node, ?int $actorId = null): PermissionVersion
     {
-        return app(PermissionVersions::class)->current((string) $node->drive_id);
+        return $actorId === null
+            ? app(PermissionVersions::class)->current((string) $node->drive_id)
+            : app(PermissionVersions::class)->current(
+                (string) $node->drive_id,
+                $node->getKey(),
+                new ActorRef(type: (new TestUser)->getMorphClass(), id: (string) $actorId),
+            );
     }
 
     public static function globalVersion(): int

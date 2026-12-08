@@ -133,3 +133,33 @@ test('revokedStillConnected counts open connections that were revoked or whose t
   live.access = ACCESS.NONE
   assert.equal(registry.revokedStillConnected(now), 2)
 })
+
+test('afterLoadDocument detects node, subject, drive, global control events and stale 4-vector permissionsVersion', () => {
+  const registry = createRegistry()
+  const mark = registry.mark()
+  const ctx = {
+    token: token({ sub: 'u1', sub_type: 'user', document_id: '42', drive_id: '1', jti: 'j-1', scope: 'write', permissions_version: { drive: 1, node: 2, subject: 3, global: 0 } }),
+    mode: 'rw',
+    controlMark: mark,
+  }
+
+  assert.equal(registry.afterLoadDocument({ context: ctx, documentName: 'vaulter.documents.1.42.0' }).stale, false)
+
+  // Unrelated node does not mark node 42 stale.
+  registry.noteControl('9', { nodeId: '99' })
+  assert.equal(registry.afterLoadDocument({ context: ctx, documentName: 'vaulter.documents.1.42.0' }).stale, false)
+
+  // Control event for node 42 marks stale after authenticate mark.
+  registry.noteControl('1', { nodeId: '42', scope: 'node' })
+  assert.equal(registry.afterLoadDocument({ context: ctx, documentName: 'vaulter.documents.1.42.0' }).stale, true)
+
+  // Control mark reset, but newer 4-tuple version observed for subject makes older pv stale immediately.
+  const ctx2 = { ...ctx, controlMark: registry.mark() }
+  assert.equal(registry.afterLoadDocument({ context: ctx2, documentName: 'vaulter.documents.1.42.0' }).stale, false)
+  registry.noteControl('1', {
+    subjectType: 'user',
+    subjectId: 'u1',
+    permissionsVersion: { drive: 1, node: 2, subject: 4, global: 0 },
+  })
+  assert.equal(registry.afterLoadDocument({ context: ctx2, documentName: 'vaulter.documents.1.42.0' }).stale, true)
+})

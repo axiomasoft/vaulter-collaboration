@@ -104,7 +104,7 @@ it('issues a writable session for a writer (edit)', function (): void {
         'schema_version' => 1,
         'scope' => 'write',
         'room' => 'vaulter.documents.'.$node->drive_id.'.'.$node->getKey().'.1',
-    ])->and((array) $claims['permissions_version'])->toBe(['drive' => 0, 'global' => 0])
+    ])->and((array) $claims['permissions_version'])->toBe(['drive' => 0, 'node' => 0, 'subject' => 0, 'global' => 0])
         ->and($claims['jti'])->toBeString()->not->toBe('')
         ->and($claims['exp'] - $claims['iat'])->toBe(300);
 });

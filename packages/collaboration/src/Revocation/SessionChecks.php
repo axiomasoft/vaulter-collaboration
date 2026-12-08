@@ -54,7 +54,7 @@ final readonly class SessionChecks
      * @throws CollaborationEpochMismatchException the document moved to another generation
      * @throws CollaborationUnavailableException   the type cannot collaborate
      *
-     * @return array{token: string, room: string, generation: int, scope: string, mode: string, exp: int, jti: string, permissions_version: array{drive: int, global: int}}
+     * @return array{token: string, room: string, generation: int, scope: string, mode: string, exp: int, jti: string, permissions_version: array{drive: int, node: int, subject: int, global: int}}
      */
     public function renew(CollaborationCall $call, mixed $room, mixed $sessionId = null): array
     {

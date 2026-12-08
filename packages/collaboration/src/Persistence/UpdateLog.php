@@ -337,7 +337,7 @@ final readonly class UpdateLog
         if ($stream === false) {
             throw new RuntimeException('Could not open a binary update stream.');
         }
-        if (fwrite($stream, $bytes) !== strlen($bytes) || !rewind($stream)) {
+        if (fwrite($stream, $bytes) !== strlen($bytes) || !fflush($stream) || !rewind($stream)) {
             fclose($stream);
             throw new RuntimeException('Could not bind the binary update.');
         }

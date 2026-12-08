@@ -111,6 +111,10 @@ final readonly class ControlConsumer implements OutboxConsumer
         }
         $driveId = $envelope->payload['drive_id'] ?? null;
         $driveId = is_string($driveId) && $driveId !== '' ? $driveId : null;
+        $subjectMeta = $envelope->payload['subject'] ?? null;
+        $nodeId = is_array($subjectMeta) && ($subjectMeta['type'] ?? null) === 'node' && is_string($subjectMeta['id'] ?? null) && $subjectMeta['id'] !== ''
+            ? $subjectMeta['id']
+            : null;
 
         return match ($envelope->type) {
             CommandEventType::Committed->value => [
@@ -125,7 +129,7 @@ final readonly class ControlConsumer implements OutboxConsumer
                 'scope' => is_string($data['scope'] ?? null) ? $data['scope'] : ($driveId === null ? 'global' : 'drive'),
                 'permissions_version' => $this->versions->of(PermissionVersions::key($driveId)),
                 'at' => $envelope->createdAt->utc()->format('Y-m-d\TH:i:s.v\Z'),
-            ],
+            ] + ($nodeId !== null ? ['node_id' => $nodeId] : []),
             default => null,
         };
     }

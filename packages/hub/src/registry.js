@@ -59,6 +59,7 @@ export function sessionOf(context, documentName) {
     subject: stringClaim(claims.sub) ?? stringClaim(context?.userId),
     jti: stringClaim(claims.jti),
     scope: context?.mode === 'rw' ? ACCESS.WRITE : ACCESS.READ,
+    permissionsVersion: context?.permissionsVersion ?? claims.permissions_version ?? null,
   }
 }
 
@@ -101,6 +102,14 @@ export function createRegistry({ id = () => crypto.randomUUID() } = {}) {
   let controlSeq = 0
   let globalControlAt = 0
   const driveControlAt = new Map()
+  const nodeControlAt = new Map()
+  const subjectControlAt = new Map()
+  const seenVersions = {
+    global: 0,
+    drive: new Map(),
+    node: new Map(),
+    subject: new Map(),
+  }
 
   function index(entry) {
     addTo(byDrive, entry.driveId, entry)
@@ -191,26 +200,106 @@ export function createRegistry({ id = () => crypto.randomUUID() } = {}) {
     return controlSeq
   }
 
-  /** A control message for `driveId` (null: global) came. */
-  function noteControl(driveId) {
+  /** A control message for `driveId` (null: global) or structured vector scope came. */
+  function noteControl(driveId, meta = {}) {
     controlSeq += 1
+    const target = driveId && typeof driveId === 'object' ? driveId : null
+    const drive = target ? (target.drive_id ?? target.driveId ?? null) : driveId
+    const node = target ? (target.node_id ?? target.nodeId ?? null) : (meta?.nodeId ?? meta?.node_id ?? null)
+    const subjectType = target ? (target.subject_type ?? target.subjectType ?? null) : (meta?.subjectType ?? meta?.subject_type ?? null)
+    const subjectId = target ? (target.subject_id ?? target.subjectId ?? null) : (meta?.subjectId ?? meta?.subject_id ?? null)
+    const scope = target ? (target.scope ?? null) : (meta?.scope ?? null)
+    const pv = target ? (target.permissions_version ?? target.permissionsVersion ?? null) : (meta?.permissionsVersion ?? meta?.permissions_version ?? null)
 
-    if (driveId === null || driveId === undefined) {
+    if (scope === 'global' || ((drive === null || drive === undefined) && (node === null || node === undefined) && (subjectId === null || subjectId === undefined))) {
       globalControlAt = controlSeq
-    } else {
-      driveControlAt.set(String(driveId), controlSeq)
+      if (Number.isInteger(pv) && pv >= 0) {
+        seenVersions.global = Math.max(seenVersions.global, pv)
+      }
+    }
+    if (drive !== null && drive !== undefined && drive !== '') {
+      driveControlAt.set(String(drive), controlSeq)
+      if (Number.isInteger(pv) && pv >= 0) {
+        seenVersions.drive.set(String(drive), Math.max(seenVersions.drive.get(String(drive)) ?? 0, pv))
+      }
+    }
+    if (node !== null && node !== undefined && node !== '') {
+      nodeControlAt.set(String(node), controlSeq)
+    }
+    if (subjectId !== null && subjectId !== undefined && subjectId !== '') {
+      subjectControlAt.set(String(subjectId), controlSeq)
+      if (subjectType !== null && subjectType !== undefined && subjectType !== '') {
+        subjectControlAt.set(`${subjectType}:${String(subjectId)}`, controlSeq)
+      }
+    }
+    if (pv && typeof pv === 'object') {
+      if (Number.isInteger(pv.global) && pv.global >= 0) {
+        seenVersions.global = Math.max(seenVersions.global, pv.global)
+      }
+      if (drive !== null && drive !== undefined && Number.isInteger(pv.drive) && pv.drive >= 0) {
+        seenVersions.drive.set(String(drive), Math.max(seenVersions.drive.get(String(drive)) ?? 0, pv.drive))
+      }
+      if (node !== null && node !== undefined && Number.isInteger(pv.node) && pv.node >= 0) {
+        seenVersions.node.set(String(node), Math.max(seenVersions.node.get(String(node)) ?? 0, pv.node))
+      }
+      if (subjectId !== null && subjectId !== undefined && Number.isInteger(pv.subject) && pv.subject >= 0) {
+        const subKey = subjectType ? `${subjectType}:${String(subjectId)}` : String(subjectId)
+        seenVersions.subject.set(subKey, Math.max(seenVersions.subject.get(subKey) ?? 0, pv.subject))
+      }
     }
 
     return controlSeq
   }
 
-  /** Whether a control message for `driveId` (or a global one) came after `since` (a mark()). */
-  function controlledSince(driveId, since) {
+  function versionStale(session) {
+    const pv = session?.permissionsVersion
+    if (!pv || typeof pv !== 'object') {
+      return false
+    }
+    const driveId = session.driveId === null || session.driveId === undefined ? null : String(session.driveId)
+    const nodeId = session.documentId === null || session.documentId === undefined ? null : String(session.documentId)
+    const subKey = session.subjectType && session.subject ? `${session.subjectType}:${session.subject}` : (session.subject ?? null)
+
+    return (Number.isInteger(pv.global) && pv.global < seenVersions.global)
+      || (driveId !== null && Number.isInteger(pv.drive) && pv.drive < (seenVersions.drive.get(driveId) ?? 0))
+      || (nodeId !== null && Number.isInteger(pv.node) && pv.node < (seenVersions.node.get(nodeId) ?? 0))
+      || (subKey !== null && Number.isInteger(pv.subject) && pv.subject < (seenVersions.subject.get(subKey) ?? 0))
+  }
+
+  /** Whether a control message for `driveId` (or 4-vector session target) came after `since` (a mark()). */
+  function controlledSince(target, since) {
     if (!Number.isInteger(since)) {
       return false
     }
 
-    return globalControlAt > since || (driveId !== null && driveId !== undefined && (driveControlAt.get(String(driveId)) ?? 0) > since)
+    if (target !== null && typeof target === 'object') {
+      const driveId = target.driveId ?? target.drive_id ?? null
+      const nodeId = target.documentId ?? target.document_id ?? target.nodeId ?? target.node_id ?? null
+      const subjectType = target.subjectType ?? target.subject_type ?? null
+      const subjectId = target.subject ?? target.subjectId ?? target.subject_id ?? null
+      const subTypedKey = subjectType && subjectId ? `${subjectType}:${String(subjectId)}` : null
+
+      return globalControlAt > since
+        || (driveId !== null && driveId !== undefined && (driveControlAt.get(String(driveId)) ?? 0) > since)
+        || (nodeId !== null && nodeId !== undefined && (nodeControlAt.get(String(nodeId)) ?? 0) > since)
+        || (subjectId !== null && subjectId !== undefined && ((subjectControlAt.get(String(subjectId)) ?? 0) > since
+          || (subTypedKey !== null && (subjectControlAt.get(subTypedKey) ?? 0) > since)))
+    }
+
+    return globalControlAt > since || (target !== null && target !== undefined && (driveControlAt.get(String(target)) ?? 0) > since)
+  }
+
+  /** Post-load check across all 4 permission vectors and control mark since `onAuthenticate`. */
+  function afterLoadDocument({ connection = null, context = null, documentName = '' } = {}) {
+    const entry = connection ? (entries.get(connection) ?? null) : null
+    const session = entry ?? (context || documentName ? sessionOf(context, documentName) : null)
+    if (!session) {
+      return { stale: false, entry: null, session: null }
+    }
+    const since = context?.controlMark ?? entry?.context?.controlMark
+    const stale = controlledSince(session, since) || versionStale(session)
+
+    return { stale, entry, session }
   }
 
   /** Open connections whose authority ended: revoked (access none) or past their token's exp. */
@@ -272,6 +361,7 @@ export function createRegistry({ id = () => crypto.randomUUID() } = {}) {
     mark,
     noteControl,
     controlledSince,
+    afterLoadDocument,
     revokedStillConnected,
   }
 }
