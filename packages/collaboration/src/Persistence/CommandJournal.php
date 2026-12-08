@@ -537,8 +537,21 @@ final readonly class CommandJournal
     }
 
     /**
-     * @param  array<array-key, mixed>|null                  $intent
-     * @return array{generation: int, to_seq: int|null, ...}
+     * @param array<array-key, mixed>|null $intent
+     * @return array{
+     *     id: mixed,
+     *     command_id: mixed,
+     *     fingerprint: string,
+     *     generation: int,
+     *     schema_version: int,
+     *     state: mixed,
+     *     receipt_id: mixed,
+     *     rejection_code: mixed,
+     *     base_seq: int|null,
+     *     from_seq: int|null,
+     *     to_seq: int|null,
+     *     traceparent: string|null,
+     * }
      */
     private function result(stdClass $row, ?array $intent = null): array
     {
