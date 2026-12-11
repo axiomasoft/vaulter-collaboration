@@ -253,6 +253,110 @@ function requireVersionedBase(base, envName) {
   return base
 }
 
+/** Document types known to the hub TipTap schema (verified by test/schema-parity.test.js). */
+export const SUPPORTED_SCHEMA_TYPES = Object.freeze(['vaulter/rich-text', 'vaulter/markdown'])
+
+const EXTRA_EXT_NAME = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/
+
+function isPlainRecord(value) {
+  return value !== null && typeof value === 'object'
+    && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+}
+
+/**
+ * Parse and validate declarative TipTap extra extension specs from VAULTER_COLLAB_EXTRA_EXTENSIONS.
+ * Never evaluates code strings.
+ */
+export function parseExtraExtensions(raw) {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+    return { specs: Object.freeze([]), error: null }
+  }
+  let parsed
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw)
+    } catch (error) {
+      return { specs: Object.freeze([]), error: `VAULTER_COLLAB_EXTRA_EXTENSIONS must be valid JSON: ${error.message}` }
+    }
+  } else {
+    parsed = raw
+  }
+  if (!Array.isArray(parsed)) {
+    return { specs: Object.freeze([]), error: 'VAULTER_COLLAB_EXTRA_EXTENSIONS must be a JSON array of extension definitions.' }
+  }
+
+  const specs = []
+  const seen = new Set()
+  for (let index = 0; index < parsed.length; index++) {
+    const entry = parsed[index]
+    const prefix = `VAULTER_COLLAB_EXTRA_EXTENSIONS[${index}]`
+    if (!isPlainRecord(entry)) {
+      return { specs: Object.freeze([]), error: `${prefix} must be an object.` }
+    }
+    if (entry.type !== 'node' && entry.type !== 'mark') {
+      return { specs: Object.freeze([]), error: `${prefix}.type must be "node" or "mark".` }
+    }
+    if (typeof entry.name !== 'string' || !EXTRA_EXT_NAME.test(entry.name)) {
+      return { specs: Object.freeze([]), error: `${prefix}.name must be a valid extension identifier.` }
+    }
+    if (entry.documentTypes !== undefined) {
+      if (!Array.isArray(entry.documentTypes) || entry.documentTypes.length === 0
+        || entry.documentTypes.some((t) => typeof t !== 'string' || !SUPPORTED_SCHEMA_TYPES.includes(t))) {
+        return { specs: Object.freeze([]), error: `${prefix}.documentTypes must list known document types (${SUPPORTED_SCHEMA_TYPES.join(', ')}).` }
+      }
+    }
+    const docTypes = entry.documentTypes ? [...new Set(entry.documentTypes)] : ['vaulter/rich-text']
+    for (const docType of docTypes) {
+      const key = `${docType}:${entry.type}:${entry.name}`
+      if (seen.has(key)) {
+        return { specs: Object.freeze([]), error: `${prefix} duplicates ${entry.type} "${entry.name}" for ${docType}.` }
+      }
+      seen.add(key)
+    }
+    if (entry.group !== undefined && (typeof entry.group !== 'string' || entry.group === '')) {
+      return { specs: Object.freeze([]), error: `${prefix}.group must be a non-empty string.` }
+    }
+    if (entry.content !== undefined && typeof entry.content !== 'string') {
+      return { specs: Object.freeze([]), error: `${prefix}.content must be a string.` }
+    }
+    for (const boolKey of ['inline', 'atom', 'selectable', 'draggable', 'inclusive', 'keepOnSplit']) {
+      if (entry[boolKey] !== undefined && typeof entry[boolKey] !== 'boolean') {
+        return { specs: Object.freeze([]), error: `${prefix}.${boolKey} must be a boolean.` }
+      }
+    }
+    if (entry.excludes !== undefined && typeof entry.excludes !== 'string') {
+      return { specs: Object.freeze([]), error: `${prefix}.excludes must be a string.` }
+    }
+    if (entry.attrs !== undefined) {
+      if (!isPlainRecord(entry.attrs)) {
+        return { specs: Object.freeze([]), error: `${prefix}.attrs must be an object map.` }
+      }
+      for (const [attrName, attrDef] of Object.entries(entry.attrs)) {
+        if (!EXTRA_EXT_NAME.test(attrName) || !isPlainRecord(attrDef)) {
+          return { specs: Object.freeze([]), error: `${prefix}.attrs.${attrName} must be an object with optional default.` }
+        }
+      }
+    }
+    specs.push(Object.freeze({
+      type: entry.type,
+      name: entry.name,
+      documentTypes: Object.freeze(docTypes),
+      ...(entry.group !== undefined ? { group: entry.group } : {}),
+      ...(entry.inline !== undefined ? { inline: entry.inline } : {}),
+      ...(entry.atom !== undefined ? { atom: entry.atom } : {}),
+      ...(entry.content !== undefined ? { content: entry.content } : {}),
+      ...(entry.selectable !== undefined ? { selectable: entry.selectable } : {}),
+      ...(entry.draggable !== undefined ? { draggable: entry.draggable } : {}),
+      ...(entry.inclusive !== undefined ? { inclusive: entry.inclusive } : {}),
+      ...(entry.excludes !== undefined ? { excludes: entry.excludes } : {}),
+      ...(entry.keepOnSplit !== undefined ? { keepOnSplit: entry.keepOnSplit } : {}),
+      ...(entry.attrs !== undefined ? { attrs: Object.freeze(structuredClone(entry.attrs)) } : {}),
+    }))
+  }
+
+  return { specs: Object.freeze(specs), error: null }
+}
+
 /**
  * The versioned base URL the collaboration/hub calls live under (…/api/vaulter/v1).
  * An explicit VAULTER_LARAVEL_WEBHOOK_URL wins, then VAULTER_API_URL; otherwise it is
@@ -287,6 +391,7 @@ export function buildConfig(env = process.env) {
     int('VAULTER_COLLAB_SHUTDOWN_FLUSH_MS', 25000, env),
     int('VAULTER_COLLAB_SHUTDOWN_DESTROY_MS', 5000, env),
   )
+  const extra = parseExtraExtensions(env.VAULTER_COLLAB_EXTRA_EXTENSIONS)
 
   return {
     port: int('VAULTER_COLLAB_PORT', 1234, env),
@@ -356,6 +461,8 @@ export function buildConfig(env = process.env) {
     instanceName: str('VAULTER_COLLAB_INSTANCE_NAME', 'vaulter-hocuspocus', env),
     quiet: bool('VAULTER_COLLAB_QUIET', true, env),
     logEnabled: bool('VAULTER_COLLAB_LOG', false, env),
+    extraExtensions: extra.specs,
+    extraExtensionsError: extra.error,
     isProduction: isProductionEnv(env),
   }
 }
@@ -502,6 +609,9 @@ export function validateConfig(conf = config) {
   if (conf.strictProfile && conf.redisUrl) {
     problems.push('VAULTER_COLLAB_STRICT_PROFILE requires control-only Redis (VAULTER_COLLAB_CONTROL_REDIS_URL) or PostgreSQL control (VAULTER_COLLAB_CONTROL_POSTGRES_URL).')
   }
+  if (typeof conf.extraExtensionsError === 'string' && conf.extraExtensionsError !== '') {
+    problems.push(conf.extraExtensionsError)
+  }
 
   return [...backendProblems(conf), ...problems]
 }
@@ -516,6 +626,9 @@ export function validateCompactConfig(conf = config) {
 
   if (typeof conf.webhookSecret !== 'string' || conf.webhookSecret === '') {
     problems.push('VAULTER_COLLAB_WEBHOOK_SECRET is required: the backend refuses an unsigned compaction call.')
+  }
+  if (typeof conf.extraExtensionsError === 'string' && conf.extraExtensionsError !== '') {
+    problems.push(conf.extraExtensionsError)
   }
 
   return [...problems, ...numericProblems(conf, NUMERIC.filter((entry) => entry.backend === true))]

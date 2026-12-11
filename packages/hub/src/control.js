@@ -100,6 +100,19 @@ export function parseControlMessage(raw) {
     }
     return { ok: true, message: { type: 'wakeup', document_id: message.document_id, generation: message.generation, position: message.position } }
   }
+  if (message.type === 'compaction_wakeup') {
+    if (message.document_id !== undefined && message.document_id !== null
+      && (typeof message.document_id !== 'string' || message.document_id.length > 64 || message.document_id === '')) {
+      return { ok: false, reason: 'compaction_wakeup' }
+    }
+    return {
+      ok: true,
+      message: {
+        type: 'compaction_wakeup',
+        ...(typeof message.document_id === 'string' ? { document_id: message.document_id } : {}),
+      },
+    }
+  }
   if (message.type === 'epoch_bump_4409' || message.type === 'handoff_request') {
     if (typeof message.room !== 'string' || message.room.length > 255 || message.room === ''
       || (message.type === 'handoff_request' && (!Number.isSafeInteger(message.owner_fence) || message.owner_fence < 1))) {
@@ -161,7 +174,7 @@ export function parseControlMessage(raw) {
  * for the tolerance window, so a replayed request changes nothing.
  */
 export function createControlChannel({
-  revocation, rooms, verifyCommand, conf = {}, log = console, clock = Date.now,
+  revocation, rooms, verifyCommand, wakeCompaction, conf = {}, log = console, clock = Date.now,
   redisFactory = null, postgresFactory = (options) => new pg.Client(options), maxSeen = 10_000,
 } = {}) {
   const toleranceSeconds = Number.isInteger(conf.controlToleranceSeconds) && conf.controlToleranceSeconds > 0
@@ -188,8 +201,16 @@ export function createControlChannel({
   function dispatch(message, source) {
     stats.accepted += 1
     Promise.resolve()
-      .then(() => message.type === undefined || message.type === 'revoke_subject'
-        ? revocation.control(message, source) : rooms?.(message))
+      .then(() => {
+        if (message.type === undefined || message.type === 'revoke_subject') {
+          return revocation.control(message, source)
+        }
+        if (message.type === 'compaction_wakeup') {
+          return wakeCompaction?.(message)
+        }
+
+        return rooms?.(message)
+      })
       .catch((error) => log.error?.(`Vaulter collab hub: a control message could not be applied: ${error?.message ?? error}`))
   }
 

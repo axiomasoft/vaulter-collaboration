@@ -24,7 +24,7 @@ This root workspace wires Composer path repositories, npm workspaces, PHPStan, P
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pushes to `main`, `feat/**`, `fix/**`, `hotfix/**`, on pull requests and on demand.
+`.github/workflows/ci.yml` runs on pushes to `main`, on pull requests and on demand.
 Every job has a timeout; one required check, `CI gate`, fails unless every job succeeded.
 
 | Job | What it checks |
@@ -54,3 +54,5 @@ npm run check:hub && npm test
 ## Node image
 
 The root `Dockerfile` is the Node 26.13.1 image template (`node:26.13.1-bookworm-slim`, `libatomic1`, `RUN node -e "process.exit(0)"`). The published hub image context is `packages/hub`.
+
+The [virtual office roadmap](OFFICE-ROADMAP.md) covers integration, draft recovery and review.

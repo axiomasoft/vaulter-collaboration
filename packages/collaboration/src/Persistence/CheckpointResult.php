@@ -16,11 +16,16 @@ final readonly class CheckpointResult
     public function __construct(
         public int $checkpointVersion,
         public bool $markerCleared,
+        public ?string $revisionId = null,
     ) {}
 
-    /** @return array{checkpoint_version: int, marker_cleared: bool} */
+    /** @return array{checkpoint_version: int, marker_cleared: bool, revision_id: string|null} */
     public function toArray(): array
     {
-        return ['checkpoint_version' => $this->checkpointVersion, 'marker_cleared' => $this->markerCleared];
+        return [
+            'checkpoint_version' => $this->checkpointVersion,
+            'marker_cleared' => $this->markerCleared,
+            'revision_id' => $this->revisionId,
+        ];
     }
 }

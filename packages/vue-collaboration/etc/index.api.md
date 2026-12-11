@@ -4,6 +4,7 @@
 
 ```ts
 
+import { components } from './schema';
 import { ComputedRef } from 'vue';
 import { Doc } from 'yjs';
 import { Ref } from 'vue';
@@ -12,12 +13,22 @@ import type { UndoManager } from 'yjs';
 
 // @public
 export interface AwarenessLike {
+    clientID?: number;
+    // (undocumented)
+    getLocalState?: () => Record<string, unknown> | null;
     // (undocumented)
     getStates: () => Map<number, Record<string, unknown>>;
+    // (undocumented)
+    meta?: Map<number, {
+        clock: number;
+        lastUpdated: number;
+    }>;
     // (undocumented)
     off: (event: 'change' | 'update', handler: () => void) => void;
     // (undocumented)
     on: (event: 'change' | 'update', handler: () => void) => void;
+    // (undocumented)
+    setLocalState?: (state: Record<string, unknown> | null) => void;
 }
 
 // @public
@@ -25,21 +36,83 @@ export class CollaborationCancelledError extends Error {
     constructor();
 }
 
+// Warning: (ae-forgotten-export) The symbol "CollaborationDraftSnapshot" needs to be exported by the entry point index.d.ts
+//
 // @public (undocumented)
-export interface CollaborationDraft {
+export interface CollaborationDraft extends CollaborationDraftSnapshot {
+    // (undocumented)
+    readonly bytes: number;
+    // (undocumented)
+    readonly capturedAt?: string;
     // (undocumented)
     readonly envelopes: readonly string[];
     // (undocumented)
     readonly generation: number;
+    // (undocumented)
+    readonly pendingCount?: number;
+    // (undocumented)
+    readonly stateBase64?: string;
+    // (undocumented)
+    readonly updatedAt: string | null;
+}
+
+// @public (undocumented)
+export interface CollaborationDraftPreview {
+    // (undocumented)
+    readonly bytes: number;
+    // (undocumented)
+    readonly capturedAt: string | null;
+    // (undocumented)
+    readonly generation: number;
+    // (undocumented)
+    readonly pendingCount: number;
+    // (undocumented)
+    readonly text: string;
 }
 
 // @public
-export type CollaborationEnd = 'epoch_changed' | 'token_expired' | 'forbidden' | 'store_refused';
+export type CollaborationEnd = 'epoch_changed' | 'token_expired' | 'unauthorized' | 'forbidden' | 'store_refused' | 'handoff' | 'draining' | 'document_gone' | 'too_large' | 'rate_limited' | 'connection_failed';
+
+// Warning: (ae-forgotten-export) The symbol "CollaborationEvidence_2" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+export interface CollaborationEvidence extends CollaborationEvidence_2 {
+    // (undocumented)
+    readonly draftBytes: number;
+    // (undocumented)
+    readonly hubMode: 'buffered' | 'durable' | null;
+    // (undocumented)
+    readonly lastCheckpointedAt: string | null;
+    // (undocumented)
+    readonly lastCheckpointedRevisionId: string | null;
+    // (undocumented)
+    readonly lastPersistedAt: string | null;
+    // (undocumented)
+    readonly lastReceipt: EnvelopeReceipt | null;
+    // (undocumented)
+    readonly lastSyncedAt: string | null;
+    // (undocumented)
+    readonly localPendingCount: number;
+    // (undocumented)
+    readonly peerSeenCount: number;
+    // (undocumented)
+    readonly profile: 'standard' | 'strict' | null;
+    // (undocumented)
+    readonly stage: DurabilityStage;
+    // (undocumented)
+    readonly stopReason: string | null;
+}
 
 // @public (undocumented)
 export interface CollaborationOptions {
     providers?: Partial<Omit<CollaborationTransportOptions, 'doc'>>;
     supportedSchemaVersion?: number;
+}
+
+// @public (undocumented)
+export interface CollaborationOverlayEvent {
+    // (undocumented)
+    readonly t: 'overlay';
 }
 
 // @public
@@ -94,15 +167,14 @@ export interface Collaborator {
     } & Record<string, unknown>;
 }
 
-// Warning: (ae-forgotten-export) The symbol "CollaborationAdapter" needs to be exported by the entry point index.d.ts
-//
 // @public
-export function createCollaborationAdapter(options?: CreateCollaborationAdapterOptions): CollaborationAdapter;
+export function createCollaborationAdapter(options?: CreateCollaborationAdapterOptions): VueCollaborationAdapter;
 
 // @public (undocumented)
 export interface CreateCollaborationAdapterOptions {
     // Warning: (ae-forgotten-export) The symbol "VaulterClient" needs to be exported by the entry point index.d.ts
     client?: VaulterClient;
+    draftPersistence?: UseCollaborationOptions['draftPersistence'];
     envelope?: EnvelopeSettings;
     providers?: Partial<Omit<CollaborationTransportOptions, 'doc'>>;
 }
@@ -116,10 +188,65 @@ export const DEFAULT_MAX_QUEUED_BYTES: number;
 // @public (undocumented)
 export const DEFAULT_MAX_QUEUED_UPDATES = 1000;
 
+// @public (undocumented)
+export function deriveDurabilityEvidence(input: DurabilityEvidenceInput): CollaborationEvidence;
+
 // Warning: (ae-forgotten-export) The symbol "CollaborationStatus" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
 export function deriveStatus(input: StatusInput): CollaborationStatus;
+
+// @public (undocumented)
+export interface DraftPersistenceOptions {
+    // (undocumented)
+    actor: string;
+    tenant: string | null;
+}
+
+// @public (undocumented)
+export interface DurabilityEvidenceInput {
+    // (undocumented)
+    ackedClock: number;
+    // (undocumented)
+    acknowledged: boolean;
+    // (undocumented)
+    checkpointedClock: number;
+    // (undocumented)
+    draftBytes: number;
+    // (undocumented)
+    failed: boolean;
+    // (undocumented)
+    hubMode: 'buffered' | 'durable' | null;
+    // (undocumented)
+    lastCheckpointedAt: string | null;
+    // (undocumented)
+    lastCheckpointedRevisionId: string | null;
+    // (undocumented)
+    lastPersistedAt: string | null;
+    // (undocumented)
+    lastReceipt: EnvelopeReceipt | null;
+    // (undocumented)
+    lastSyncedAt: string | null;
+    // (undocumented)
+    localClock: number;
+    // (undocumented)
+    peerSeenCount: number;
+    // (undocumented)
+    pending: number;
+    // (undocumented)
+    profile: 'standard' | 'strict' | null;
+    // (undocumented)
+    stopReason: string | null;
+    // (undocumented)
+    synced: boolean;
+    // (undocumented)
+    syncedPeerClock: number;
+}
+
+// Warning: (ae-forgotten-export) The symbol "CollaborationEvidenceStage" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+export type DurabilityStage = CollaborationEvidenceStage;
 
 // @public
 export const ENVELOPE_PROTOCOL = 2;
@@ -143,13 +270,18 @@ export interface EnvelopeQueue {
     readonly failure: EnvelopeFailure | null;
     // (undocumented)
     readonly generation: number;
+    readonly hubMode: 'buffered' | 'durable' | null;
+    readonly lastReceipt: EnvelopeReceipt | null;
+    readonly localClock: number;
     // (undocumented)
     readonly pendingBytes: number;
     readonly pendingCount: number;
     readonly pendingIds: readonly string[];
+    readonly profile: 'standard' | 'strict' | null;
     receive: (message: string) => boolean;
     setReady: (ready: boolean) => void;
     snapshot: () => readonly string[];
+    readonly stopReason: string | null;
     readonly writesStopped: boolean;
 }
 
@@ -167,6 +299,18 @@ export interface EnvelopeQueueOptions {
     schedule?: (callback: () => void, delayMs: number) => () => void;
 }
 
+// @public (undocumented)
+export interface EnvelopeReceipt {
+    // (undocumented)
+    readonly generation: number;
+    // (undocumented)
+    readonly id: string;
+    // (undocumented)
+    readonly seq: number;
+    // (undocumented)
+    readonly sha256?: string;
+}
+
 // @public
 export type EnvelopeSettings = Pick<EnvelopeQueueOptions, 'maxQueuedUpdates' | 'maxQueuedBytes' | 'newId' | 'hash' | 'schedule'>;
 
@@ -182,6 +326,9 @@ export const EPOCH_CHANGED_CODE = 4409;
 // @public
 export const EPOCH_CHANGED_REASON = "epoch_changed";
 
+// @public
+export function extractDraftText(draft: CollaborationDraft, field?: string): string;
+
 // Warning: (ae-forgotten-export) The symbol "NodeId" needs to be exported by the entry point index.d.ts
 //
 // @public
@@ -193,8 +340,17 @@ export const FORBIDDEN_CODE = 4403;
 // @public (undocumented)
 export const FORBIDDEN_REASON = "forbidden";
 
+// @public (undocumented)
+export function fromBase64(base64: string): Uint8Array;
+
+// @public (undocumented)
+export function inspectDraft(draft: CollaborationDraft, field?: string): CollaborationDraftPreview;
+
 // @public
 export function limitCollaborationUndo(manager: UndoManager): () => void;
+
+// @public
+export function materializeDraftDoc(draft: CollaborationDraft): Doc;
 
 // @public
 export function openCollaborationTransport(session: CollaborationSession, options: CollaborationTransportOptions): CollaborationTransportHandle;
@@ -250,22 +406,32 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
 // @public (undocumented)
 export interface UseCollaborationOptions extends CollaborationOptions {
     client: VaulterClient;
+    draftPersistence?: DraftPersistenceOptions;
     envelope?: EnvelopeSettings;
     onEpochChanged?: () => void | Promise<void>;
 }
 
 // @public (undocumented)
 export interface UseCollaborationReturn {
+    // (undocumented)
+    awareness: ComputedRef<AwarenessLike | null>;
     collaborators: Ref<Collaborator[]>;
     connect: () => Promise<CollaborationTransportHandle>;
     connected: Ref<boolean>;
     connecting: Ref<boolean>;
+    discardDraft: () => Promise<void>;
     disconnect: () => void;
     dispose: () => void;
     doc: ShallowRef<Doc>;
     draft: Readonly<ShallowRef<CollaborationDraft | null>>;
+    draftPersistence: Readonly<Ref<'indexeddb' | 'memory' | 'unavailable'>>;
     error: Ref<unknown>;
+    evidence: ComputedRef<CollaborationEvidence>;
     handle: ShallowRef<CollaborationTransportHandle | null>;
+    // (undocumented)
+    invalidateOverlay: () => void;
+    // (undocumented)
+    overlayEvents: (handler: (event: CollaborationOverlayEvent) => void) => () => void;
     readOnly: ComputedRef<boolean>;
     schemaOutdated: Ref<boolean>;
     session: ShallowRef<CollaborationSession | null>;
@@ -274,6 +440,22 @@ export interface UseCollaborationReturn {
 
 // @public
 export function uuidV4(): string;
+
+// Warning: (ae-forgotten-export) The symbol "CollaborationAdapter" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+export interface VueCollaborationAdapter extends CollaborationAdapter {
+    // (undocumented)
+    open(...args: Parameters<CollaborationAdapter['open']>): Promise<VueCollaborationHandle>;
+}
+
+// Warning: (ae-forgotten-export) The symbol "CollaborationHandle" needs to be exported by the entry point index.d.ts
+//
+// @public (undocumented)
+export type VueCollaborationHandle = Omit<CollaborationHandle, 'draftPersistence'> & Pick<UseCollaborationReturn, 'awareness' | 'overlayEvents' | 'invalidateOverlay' | 'draft' | 'evidence' | 'discardDraft'> & {
+    readonly draftPersistence: ComputedRef<boolean>;
+    readonly draftPersistenceMode: UseCollaborationReturn['draftPersistence'];
+};
 
 // (No @packageDocumentation comment for this package)
 

@@ -16,6 +16,7 @@ use Packman\Attributes\Internal;
 use Vaulter\Collaboration\CollaborationSchedule;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Contracts\HostUserResolver;
+use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
 use Vaulter\Collaboration\Drain\BackoffDrainWaiter;
 use Vaulter\Collaboration\Drain\DrainWaiter;
 use Vaulter\Collaboration\HostUserResolver as DefaultHostUserResolver;
@@ -58,6 +59,7 @@ final class CollaborationRegistrar implements ModuleBindings
 
         // How a drain waits for the hub's checkpoint; a test binds a fake hub here.
         $app->bind(DrainWaiter::class, BackoffDrainWaiter::class);
+        $app->bind(CollaborationDiagnostics::class, CollaborationDiagnostics::class);
 
         // How a control message reaches the hubs (control.transport); a test binds a recording transport here.
         $app->bind(ControlTransport::class, static fn (Container $app): ControlTransport => match ($app->make(CollaborationOptions::class)->controlTransport()) {

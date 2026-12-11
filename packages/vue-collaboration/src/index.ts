@@ -1,6 +1,10 @@
 // Adapter for @vaulter/vue
 export { createCollaborationAdapter, limitCollaborationUndo } from './adapter'
-export type { CreateCollaborationAdapterOptions } from './adapter'
+export type {
+  CreateCollaborationAdapterOptions,
+  VueCollaborationAdapter,
+  VueCollaborationHandle,
+} from './adapter'
 
 // Update envelopes, the bounded queue and acks (protocol 2, client side)
 export {
@@ -8,6 +12,7 @@ export {
   DEFAULT_MAX_QUEUED_UPDATES,
   ENVELOPE_PROTOCOL,
   createEnvelopeQueue,
+  fromBase64,
   toBase64,
   uuidV4,
 } from './envelope'
@@ -15,18 +20,35 @@ export type {
   EnvelopeFailure,
   EnvelopeQueue,
   EnvelopeQueueOptions,
+  EnvelopeReceipt,
   EnvelopeTransport,
   UpdateSource,
 } from './envelope'
 export { sha256Hex } from './sha256'
 
-// Save status
-export { deriveStatus } from './status'
-export type { StatusInput } from './status'
+// Save status & 4-stage durability evidence
+export { deriveDurabilityEvidence, deriveStatus } from './status'
+export type {
+  CollaborationEvidence,
+  DurabilityEvidenceInput,
+  DurabilityStage,
+  StatusInput,
+} from './status'
+
+// Retired-generation draft recovery
+export { extractDraftText, inspectDraft, materializeDraftDoc } from './draft'
+export type { CollaborationDraftPreview } from './draft'
 
 // Composable
 export { CollaborationCancelledError, useCollaboration } from './useCollaboration'
-export type { CollaborationDraft, EnvelopeSettings, UseCollaborationOptions, UseCollaborationReturn } from './useCollaboration'
+export type {
+  CollaborationDraft,
+  CollaborationOverlayEvent,
+  DraftPersistenceOptions,
+  EnvelopeSettings,
+  UseCollaborationOptions,
+  UseCollaborationReturn,
+} from './useCollaboration'
 
 // Session + transport
 export { fetchCollaborationSession } from './session'

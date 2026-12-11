@@ -61,6 +61,13 @@ export interface EnvelopeQueueOptions {
   schedule?: (callback: () => void, delayMs: number) => () => void
 }
 
+export interface EnvelopeReceipt {
+  readonly id: string
+  readonly seq: number
+  readonly generation: number
+  readonly sha256?: string
+}
+
 export interface EnvelopeQueue {
   readonly generation: number
   /** Envelopes without an ack. */
@@ -70,6 +77,16 @@ export interface EnvelopeQueue {
   readonly pendingIds: readonly string[]
   /** An ack was received since the queue was created. */
   readonly acknowledged: boolean
+  /** Latest committed backend receipt received by this queue. */
+  readonly lastReceipt: EnvelopeReceipt | null
+  /** Hub durability mode reported via `{"t":"status"}` frames. */
+  readonly hubMode: 'buffered' | 'durable' | null
+  /** Hub room profile reported via `{"t":"status"}` frames. */
+  readonly profile: 'standard' | 'strict' | null
+  /** Why writes were stopped if `writesStopped` is true. */
+  readonly stopReason: string | null
+  /** Monotonic local edit counter for correlating acks and peer telemetry. */
+  readonly localClock: number
   /** The hub tells that it takes no writes right now (draining, backend unavailable, …). */
   readonly writesStopped: boolean
   /** Set once the queue cannot keep the edits safe; local edits are no longer queued. */
@@ -109,6 +126,16 @@ export function toBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+export function fromBase64(base64: string): Uint8Array {
+  const binary = atob(base64)
+  const out = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    out[index] = binary.charCodeAt(index)
+  }
+
+  return out
+}
+
 function timers(callback: () => void, delayMs: number): () => void {
   const handle = setTimeout(callback, delayMs)
 
@@ -137,6 +164,11 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
   let ready = false
   let writesStopped = false
   let acknowledged = false
+  let lastReceipt: EnvelopeReceipt | null = null
+  let hubMode: 'buffered' | 'durable' | null = null
+  let profile: 'standard' | 'strict' | null = null
+  let stopReason: string | null = null
+  let localClock = 0
   let failure: EnvelopeFailure | null = null
   let attempt = 0
   let cancelRetry: (() => void) | null = null
@@ -207,6 +239,7 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
     const entry: QueuedUpdate = {
       id: newId(), hash: digest(update), base64: toBase64(update), size: update.byteLength, rejected: false,
     }
+    localClock += 1
     queue.push(entry)
     bytes += entry.size
     send(entry)
@@ -222,7 +255,14 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
     if (index < 0) {
       return
     }
-    bytes -= queue[index].size
+    const target = queue[index]
+    lastReceipt = Object.freeze({
+      id: target.id,
+      seq: typeof message.seq === 'number' ? message.seq : 0,
+      generation: typeof message.g === 'number' ? message.g : options.generation,
+      sha256: typeof message.h === 'string' ? message.h : target.hash,
+    })
+    bytes -= target.size
     queue.splice(index, 1)
     acknowledged = true
     attempt = 0
@@ -248,6 +288,23 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
   }
 
   function onStatus(message: Record<string, unknown>): void {
+    let updated = false
+    if ((message.mode === 'buffered' || message.mode === 'durable') && message.mode !== hubMode) {
+      hubMode = message.mode
+      updated = true
+    }
+    if ((message.profile === 'standard' || message.profile === 'strict') && message.profile !== profile) {
+      profile = message.profile
+      updated = true
+    }
+    const nextReason = message.writes === 'stopped' && typeof message.reason === 'string'
+      ? message.reason
+      : (message.writes === 'open' ? null : stopReason)
+    if (nextReason !== stopReason) {
+      stopReason = nextReason
+      updated = true
+    }
+
     if (message.writes === 'stopped' && !writesStopped) {
       writesStopped = true
       changed()
@@ -255,6 +312,8 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
       writesStopped = false
       stopRetry()
       sendAll()
+      changed()
+    } else if (updated) {
       changed()
     }
   }
@@ -268,6 +327,11 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
     get pendingBytes() { return bytes },
     get pendingIds() { return queue.map((entry) => entry.id) },
     get acknowledged() { return acknowledged },
+    get lastReceipt() { return lastReceipt },
+    get hubMode() { return hubMode },
+    get profile() { return profile },
+    get stopReason() { return stopReason },
+    get localClock() { return localClock },
     get writesStopped() { return writesStopped },
     get failure() { return failure },
     bind(next) {

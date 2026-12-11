@@ -610,7 +610,13 @@ export async function publishCheckpoint({ document, generation, protocol, stateF
     return { ok: false, status: 502, code: 'collaboration_invalid_checkpoint', retryAfterMs: null }
   }
 
-  return { ok: true, status: response.status, checkpointVersion: result.checkpoint_version, markerCleared: result.marker_cleared }
+  return {
+    ok: true,
+    status: response.status,
+    checkpointVersion: result.checkpoint_version,
+    markerCleared: result.marker_cleared,
+    revisionId: typeof result.revision_id === 'string' && result.revision_id !== '' ? result.revision_id : null,
+  }
 }
 
 /**

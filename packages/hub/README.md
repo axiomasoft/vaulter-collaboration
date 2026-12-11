@@ -113,7 +113,7 @@ docker run --rm --env-file hub.env ghcr.io/axiomasoft/vaulter-collaboration-hub:
 The reference [`docker-compose.yml`](./docker-compose.yml) pulls the published image (or `build: .` for local dev) and
 shows the full security/scaling env surface. The multi-stage [`Dockerfile`](./Dockerfile) runs as the non-root `node` user
 from a committed lockfile; the image is built and tested by `.github/workflows/ci.yml` (see `release/packages.json`) on a
-`vaulter-collaboration-hub-v*` tag (multi-arch, with SBOM + build-provenance attestation).
+`collaboration-hub-v*` tag (multi-arch, with SBOM + build-provenance attestation).
 
 > **Security:** never expose the WebSocket port directly — bind it to loopback / your private network and front it with a
 > TLS reverse proxy that **overwrites** `X-Real-IP` / `X-Forwarded-For` (the per-IP throttle trusts those headers). Never

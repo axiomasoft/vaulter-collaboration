@@ -15,6 +15,7 @@ return [
         'Persistence',
         // Compaction, drain, closing and prune of generations: the same tables, timestamps of leases and retirement.
         'Restore',
+        'Diagnostics',
         'Console/PruneGenerationsTest.php',
         // Managed and raw disable: the drain over the same tables, and the uninstall that rolls them back.
         'Disable',
