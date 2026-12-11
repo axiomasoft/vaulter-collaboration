@@ -12,8 +12,10 @@ use Packman\Plugins\Data\Plugin\PluginManifest;
 use Packman\Plugins\Laravel\PluginRegistrar;
 use Vaulter\Collaboration\CollaborationModule;
 use Vaulter\Collaboration\CollaborationSchedule;
+use Vaulter\Collaboration\Console\CheckpointCommand;
 use Vaulter\Collaboration\Console\DrainCommand;
 use Vaulter\Collaboration\Console\PruneGenerationsCommand;
+use Vaulter\Collaboration\Console\StatusCommand;
 use Vaulter\Collaboration\Drain\HubDrainer;
 use Vaulter\Collaboration\Drain\PendingRemovalGuard;
 use Vaulter\Collaboration\HocuspocusCollaborationDriver;
@@ -71,7 +73,7 @@ it('declares an opt-in manifest that needs the documents module', function (): v
         ->and(array_map(realpath(...), $builder->routeFiles()))->toBe([realpath(__DIR__.'/../../routes/collaboration.php')])
         ->and($builder->capabilityProviders())->toBe([])
         ->and(array_values(array_map(static fn (SlotContribution $c): string => $c->key ?? '', array_filter($builder->contributions(), static fn (SlotContribution $c): bool => in_array($c->slot, [CollaborationProtocolDriver::class, PendingStateDrainer::class], true)))))->toBe(['yjs', 'yjs'])
-        ->and($builder->commandClasses())->toBe([PruneGenerationsCommand::class, DrainCommand::class])
+        ->and($builder->commandClasses())->toBe([PruneGenerationsCommand::class, DrainCommand::class, StatusCommand::class, CheckpointCommand::class])
         ->and($builder->schedules())->toBe([CollaborationSchedule::class])
         // Read statically by vaulter:module:uninstall, also while the module is off.
         ->and($module)->toBeInstanceOf(GuardsRemoval::class)
@@ -87,6 +89,8 @@ it('drains pending documents through the hub and closes the generations a restor
         ->and($sinks)->toContain('collaboration.generations')
         ->and($app->make(ConsoleKernel::class)->all())->toHaveKey('vaulter:collaboration:prune')
         ->and($app->make(ConsoleKernel::class)->all())->toHaveKey('vaulter:collaboration:drain')
+        ->and($app->make(ConsoleKernel::class)->all())->toHaveKey('vaulter:collaboration:status')
+        ->and($app->make(ConsoleKernel::class)->all())->toHaveKey('vaulter:collaboration:checkpoint')
         ->and(FreshApplication::$queries)->toBe(0);
     $off = FreshApplication::boot();
     expect($off->make(Kernel::class)->extensions()->handlerKeys(PendingStateDrainer::class) !== [])->toBeFalse()

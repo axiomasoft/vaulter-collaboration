@@ -33,7 +33,7 @@ uses(TestCase::class, DatabaseMigrations::class)->in(__DIR__.'/Disable/RawDisabl
 
 // PostgreSQL ForkRace scenarios: forked backends must see committed fixtures, so these migrate per test instead of
 // wrapping it in a transaction.
-uses(CollaborationEnabledTestCase::class, DatabaseMigrations::class)->in(__DIR__.'/Concurrency');
+uses(CollaborationEnabledTestCase::class, DatabaseMigrations::class)->in(__DIR__.'/Concurrency', __DIR__.'/Diagnostics');
 
 // The module in its default state (OFF) and in the states the activation matrix names; each test sets what it needs.
 uses(TestCase::class, RefreshDatabase::class)->in(__DIR__.'/Document/CollaborationFeatureGateTest.php');

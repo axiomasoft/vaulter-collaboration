@@ -46,13 +46,13 @@ frontend.
 
 | Concern | Where |
 |---|---|
-| Tables | `v_collaboration_heads`, `v_collaboration_updates`, `v_collaboration_receipts`, `v_collaboration_permission_versions` (migrations `0001_01_01_000501` to `…504`, run from `vendor/`, never published); foreign keys point at `v_documents` only |
-| Config | `config/vaulter-collaboration.php`, publish tag `vaulter-collaboration-config`: `driver`, `hub.*` (URL, secrets, `token_ttl` ≤ 300, `clock_skew`), `control.*`, `mode` (`buffered`/`durable`), `limits.*`, `compaction.*`, `drain.*`, `retention.*`, `schedule.*` |
-| Routes | `routes/collaboration.php`: `POST documents/{node}/collaboration/session` and the hub protocol 2 under `collaboration/hub/` — `authenticate`, `load`, `append`, `renew`, `recheck`, `compaction/lease`, `checkpoint` — behind `vaulter.module:collaboration` |
-| Operations | `Vaulter\Collaboration\Operations\CollaborationOperations::session()` through `$drive->extension(...)` |
-| Capabilities | provides `CollaborationDriver` and `PendingStateDrainer`, the contracts the documents package defines |
+| Tables | `v_collaboration_heads`, `v_collaboration_updates`, `v_collaboration_receipts`, `v_collaboration_permission_versions`, `v_collaboration_client_ids`, `v_collaboration_commands` (migrations `0001_01_01_000501` to `…509`, run from `vendor/`, never published); foreign keys point at `v_documents` only |
+| Config | `config/vaulter-collaboration.php`, publish tag `vaulter-collaboration-config`: `hub.*` (URL, secrets, `token_ttl` ≤ 300, `clock_skew`), `control.*`, `mode` (`buffered`/`durable`), `strict_profile`, `max_state_bytes`, `limits.*`, `compaction.*`, `drain.*`, `retention.*`, `schedule.*` |
+| Routes | `routes/collaboration.php`: hub protocol 2 under `collaboration/hub/` — `authenticate`, `load`, `append`, `renew`, `recheck`, `compaction/lease`, `checkpoint`, `ownership/*`, `commands/*` — behind `vaulter.module:collaboration` (`POST documents/{node}/collaboration/session` lives in `vaulter-documents`) |
+| Operations | `Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics` (`forDocument`, `pendingSummary`, `flushDocument`) for operator telemetry and explicit checkpoint flush |
+| Capabilities | provides `CollaborationProtocolDriver` (`HocuspocusCollaborationDriver`) and `PendingStateDrainer` (`HubDrainer`), the contracts the documents package defines |
 | Problem codes | `collaboration_epoch_mismatch`, `collaboration_seed_conflict`, `collaboration_unavailable`, `collaboration_protocol_mismatch`, `collaboration_update_mismatch`, `collaboration_update_too_large`, `collaboration_checkpoint_conflict`, `collaboration_draining` |
-| Commands | `vaulter:collaboration:drain`, `vaulter:collaboration:prune` |
+| Commands | `vaulter:collaboration:drain`, `vaulter:collaboration:prune`, `vaulter:collaboration:status`, `vaulter:collaboration:checkpoint` |
 | Revocation | the outbox consumer `collaboration.control` (ephemeral) and the permission-version sink for `drive.access.effective_permissions_changed` |
 | Doctor | `collaboration.hub` |
 | Tests | the package's own `TestCase` on the public test kits of the packages it depends on (`Vaulter\Testing`, `Vaulter\Drive\Testing`, `Vaulter\Documents\Testing`); `Vaulter\Collaboration\Testing\Fixtures\FakeHostUserResolver` is a fake for hosts' tests |

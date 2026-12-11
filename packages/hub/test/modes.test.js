@@ -32,8 +32,8 @@ test('every connection is told the mode and that writes are open when it connect
     const writer = await room.connect()
     const viewer = await room.connect(writerContext({ mode: 'ro', readOnly: true }))
 
-    assert.deepEqual(writer.of('status'), [{ t: 'status', mode, writes: 'open' }])
-    assert.deepEqual(viewer.of('status'), [{ t: 'status', mode, writes: 'open' }])
+    assert.deepEqual(writer.of('status'), [{ t: 'status', mode, profile: 'standard', writes: 'open' }])
+    assert.deepEqual(viewer.of('status'), [{ t: 'status', mode, profile: 'standard', writes: 'open' }])
     assert.equal(room.persistence.mode, mode)
   }
 })

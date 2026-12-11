@@ -388,8 +388,8 @@ test('a room at MAX_DOCUMENT_BYTES stops its writers; an update it already holds
   assert.deepEqual(writer.of('nack'), [{ t: 'nack', id: tooMuch.id, code: NACK.DOCUMENT_TOO_LARGE, retry: false }])
   assert.equal(room.persistence.isFull(ROOM), true)
   assert.equal(writer.readOnly, true, 'Hocuspocus drops the writer\'s sync writes')
-  assert.deepEqual(writer.of('status').at(-1), { t: 'status', mode: 'buffered', writes: 'stopped', reason: 'document_too_large' })
-  assert.deepEqual(viewer.of('status').at(-1), { t: 'status', mode: 'buffered', writes: 'stopped', reason: 'document_too_large' })
+  assert.deepEqual(writer.of('status').at(-1), { t: 'status', mode: 'buffered', profile: 'standard', writes: 'stopped', reason: 'document_too_large' })
+  assert.deepEqual(viewer.of('status').at(-1), { t: 'status', mode: 'buffered', profile: 'standard', writes: 'stopped', reason: 'document_too_large' })
   assert.doesNotMatch(room.document.getText('t').toString(), /z{10}/)
 
   const held = envelope(synced)

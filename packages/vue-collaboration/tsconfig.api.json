@@ -5,7 +5,11 @@
     "declaration": true,
     "emitDeclarationOnly": true,
     "rootDir": "./src",
-    "paths": {}
+    "paths": {
+      "@vaulter/vue": ["../../../vaulter/packages/vue/dist/index.d.ts"],
+      "vue": ["../../node_modules/vue"],
+      "@vue/reactivity": ["../../node_modules/@vue/reactivity"]
+    }
   },
   "include": ["src/**/*.ts", "src/**/*.vue"],
   "exclude": ["dist", "node_modules", "tests"]

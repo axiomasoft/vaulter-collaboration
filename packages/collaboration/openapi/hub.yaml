@@ -1521,6 +1521,11 @@ components:
           type: integer
         marker_cleared:
           type: boolean
+        revision_id:
+          type:
+          - string
+          - 'null'
+          description: Revision identifier created for the checkpoint when a new document revision was recorded.
     HubLoadedV2:
       type: object
       description: 'Protocol 2 load: the checkpoint and the committed tail (checkpoint_seq, head_seq] to replay on it. Before

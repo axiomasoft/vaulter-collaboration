@@ -1,0 +1,233 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { Doc as YDoc, XmlElement, XmlFragment, XmlText, encodeStateAsUpdate } from 'yjs'
+import {
+  createCollaborationAdapter,
+  deriveDurabilityEvidence,
+  extractDraftText,
+  inspectDraft,
+  materializeDraftDoc,
+  useCollaboration,
+} from '../src'
+import { clientFor, fakeProvider, flush, hocuspocusSession } from './support/fakes'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('4-stage durability evidence & envelope receipts', () => {
+  it('derives all stages purely without conflating peer visibility with backend durability', () => {
+    const base = {
+      synced: false,
+      pending: 0,
+      acknowledged: false,
+      failed: false,
+      draftBytes: 0,
+      hubMode: 'buffered' as const,
+      profile: 'standard' as const,
+      stopReason: null,
+      localClock: 0,
+      syncedPeerClock: 0,
+      ackedClock: 0,
+      checkpointedClock: 0,
+      peerSeenCount: 0,
+      lastSyncedAt: null,
+      lastPersistedAt: null,
+      lastCheckpointedAt: null,
+      lastCheckpointedRevisionId: null,
+      lastReceipt: null,
+    }
+
+    expect(deriveDurabilityEvidence(base).stage).toBe('idle')
+    expect(deriveDurabilityEvidence({ ...base, synced: true, lastSyncedAt: '2026-01-01T00:00:00Z' }).stage).toBe('synced_to_peers')
+    expect(deriveDurabilityEvidence({ ...base, synced: true, pending: 1, localClock: 1 }).stage).toBe('local_draft')
+    expect(deriveDurabilityEvidence({ ...base, synced: true, pending: 1, localClock: 1, syncedPeerClock: 1 }).stage).toBe('synced_to_peers')
+    expect(deriveDurabilityEvidence({ ...base, hubMode: 'durable', synced: true, pending: 1, localClock: 1, syncedPeerClock: 1 }).stage).toBe('local_draft')
+    expect(deriveDurabilityEvidence({ ...base, synced: true, acknowledged: true, localClock: 1, ackedClock: 1 }).stage).toBe('persisted')
+    expect(deriveDurabilityEvidence({
+      ...base,
+      synced: true,
+      acknowledged: true,
+      localClock: 1,
+      ackedClock: 1,
+      checkpointedClock: 1,
+      lastCheckpointedAt: '2026-01-01T00:01:00Z',
+      lastCheckpointedRevisionId: 'rev-1',
+    }).stage).toBe('checkpointed_revision')
+    expect(deriveDurabilityEvidence({ ...base, failed: true }).stage).toBe('error')
+  })
+
+  it('tracks seen -> ack -> checkpoint revision_id across live useCollaboration session', async () => {
+    const hub = fakeProvider()
+    const vm = useCollaboration('42', {
+      client: clientFor(vi.fn().mockResolvedValue(hocuspocusSession())),
+      providers: { createHocuspocusProvider: () => hub.handle },
+    })
+
+    await vm.connect()
+    hub.setConnected(true)
+    hub.say({ t: 'status', mode: 'buffered', profile: 'standard', writes: 'open' })
+    expect(vm.evidence.value.stage).toBe('synced_to_peers')
+    expect(vm.evidence.value.hubMode).toBe('buffered')
+
+    vm.doc.value.getText('t').insert(0, 'hello')
+    expect(vm.evidence.value.stage).toBe('local_draft')
+    expect(vm.evidence.value.localPendingCount).toBe(1)
+
+    hub.say({ t: 'seen', g: 0, sv: 'AAE=', from: '2' })
+    expect(vm.evidence.value.stage).toBe('synced_to_peers')
+    expect(vm.evidence.value.peerSeenCount).toBe(1)
+
+    const env = hub.envelopes()[0]
+    hub.say({ t: 'ack', id: env.id, seq: 9, g: 0, h: env.h })
+    expect(vm.status.value).toBe('saved')
+    expect(vm.evidence.value.stage).toBe('persisted')
+    expect(vm.evidence.value.lastReceipt).toMatchObject({ id: env.id, seq: 9, generation: 0, sha256: env.h })
+
+    hub.say({ t: 'checkpoint', g: 0, seq: 9, checkpoint_version: 2, revision_id: 'rev-42' })
+    expect(vm.evidence.value.stage).toBe('checkpointed_revision')
+    expect(vm.evidence.value.lastCheckpointedRevisionId).toBe('rev-42')
+
+    vm.dispose()
+  })
+})
+
+describe('retired draft recovery, IndexedDB resilience, and revocation cleanup', () => {
+  it('captures stateBase64 before destroying old doc so extractDraftText reads rich-text XmlFragment + pending tails', async () => {
+    const first = fakeProvider()
+    const second = fakeProvider()
+    const provider = vi.fn().mockReturnValueOnce(first.handle).mockReturnValueOnce(second.handle)
+    const token = vi.fn()
+      .mockResolvedValueOnce(hocuspocusSession())
+      .mockResolvedValueOnce(hocuspocusSession({ generation: 1, options: { room: 'vaulter.documents.7.42.1', drive_id: '7' } }))
+
+    const vm = useCollaboration('42', {
+      client: clientFor(token),
+      providers: { createHocuspocusProvider: provider },
+    })
+
+    await vm.connect()
+    first.setConnected(true)
+
+    const root = vm.doc.value.getXmlFragment('default')
+    const p1 = new XmlElement('paragraph')
+    p1.insert(0, [new XmlText('Synced intro')])
+    root.insert(0, [p1])
+    first.say({ t: 'ack', id: first.envelopes()[0].id, seq: 1, g: 0 })
+
+    const p2 = new XmlElement('paragraph')
+    p2.insert(0, [new XmlText('Unsaved recovery paragraph')])
+    root.insert(1, [p2])
+
+    first.end('epoch_changed')
+    await flush()
+
+    const draft = vm.draft.value
+    expect(draft).not.toBeNull()
+    expect(draft?.stateBase64).toBeTypeOf('string')
+    expect(draft?.pendingCount).toBe(1)
+    expect(extractDraftText(draft!)).toBe('Synced intro\nUnsaved recovery paragraph')
+    expect(inspectDraft(draft!)).toMatchObject({
+      generation: 0,
+      pendingCount: 1,
+      text: 'Synced intro\nUnsaved recovery paragraph',
+    })
+
+    const detached = materializeDraftDoc(draft!)
+    expect(detached).not.toBe(vm.doc.value)
+    detached.destroy()
+
+    // Ensure XmlFragment extraction also tolerates standalone Y.Doc snapshots with XmlFragment roots.
+    const raw = new YDoc()
+    const frag = raw.get('default', XmlFragment)
+    const el = new XmlElement('paragraph')
+    el.insert(0, [new XmlText('Fallback check')])
+    frag.insert(0, [el])
+    const snap = Buffer.from(encodeStateAsUpdate(raw)).toString('base64')
+    raw.destroy()
+    expect(extractDraftText({ generation: 0, envelopes: [], bytes: 10, updatedAt: null, stateBase64: snap })).toBe('Fallback check')
+
+    await vm.discardDraft()
+    expect(vm.draft.value).toBeNull()
+    vm.dispose()
+  })
+
+  it('clears persisted IndexedDB draft immediately when reload session fetch returns 401 or 403 and isolates IDB errors', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+
+    function readStored(): Promise<unknown[]> {
+      return new Promise((resolve, reject) => {
+        const connection = indexedDB.open('vaulter-collaboration-drafts')
+        connection.onerror = () => reject(connection.error)
+        connection.onsuccess = () => {
+          const db = connection.result
+          const rows = db.transaction('drafts').objectStore('drafts').getAll()
+          rows.onsuccess = () => resolve(rows.result)
+          rows.onerror = () => reject(rows.error)
+          db.close()
+        }
+      })
+    }
+
+    const first = fakeProvider()
+    const second = fakeProvider()
+    const token1 = vi.fn()
+      .mockResolvedValueOnce(hocuspocusSession())
+      .mockResolvedValueOnce(hocuspocusSession({ generation: 1, options: { room: 'vaulter.documents.7.42.1', drive_id: '7' } }))
+
+    const vm1 = useCollaboration('42', {
+      client: clientFor(token1),
+      draftPersistence: { tenant: 't1', actor: 'user:1' },
+      providers: { createHocuspocusProvider: vi.fn().mockReturnValueOnce(first.handle).mockReturnValueOnce(second.handle) },
+    })
+    await vm1.connect()
+    expect(vm1.draftPersistence.value).toBe('indexeddb')
+    vm1.doc.value.getText('t').insert(0, 'secret draft')
+    first.end('epoch_changed')
+    await flush()
+    await vi.waitFor(async () => expect(await readStored()).toHaveLength(1))
+    vm1.dispose()
+
+    // Reload after permission revocation: connect() fails with 403 -> clears IndexedDB draft.
+    const forbidden = Object.assign(new Error('Forbidden'), { status: 403 })
+    const vm2 = useCollaboration('42', {
+      client: clientFor(vi.fn().mockRejectedValue(forbidden)),
+      draftPersistence: { tenant: 't1', actor: 'user:1' },
+      providers: { createHocuspocusProvider: () => fakeProvider().handle },
+    })
+    await expect(vm2.connect()).rejects.toBe(forbidden)
+    await vi.waitFor(async () => expect(await readStored()).toEqual([]))
+    vm2.dispose()
+
+    // IndexedDB outage turns draftPersistence to 'unavailable' without clobbering session error.
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        throw new Error('IDB disabled')
+      },
+    })
+    const vm3 = useCollaboration('42', {
+      client: clientFor(vi.fn().mockResolvedValue(hocuspocusSession())),
+      draftPersistence: { tenant: 't1', actor: 'user:1' },
+      providers: { createHocuspocusProvider: () => fakeProvider().handle },
+    })
+    await vm3.connect()
+    await flush()
+    expect(vm3.draftPersistence.value).toBe('unavailable')
+    expect(vm3.error.value).toBeNull()
+    vm3.dispose()
+  })
+
+  it('exposes evidence, draftPersistence, and discardDraft on createCollaborationAdapter handle', async () => {
+    const hub = fakeProvider()
+    const adapter = createCollaborationAdapter({ providers: { createHocuspocusProvider: () => hub.handle } })
+    const handle = await adapter.open('42', { client: clientFor(vi.fn().mockResolvedValue(hocuspocusSession())) })
+
+    expect(handle.evidence.value.stage).toBe('idle')
+    expect(handle.draftPersistence.value).toBe(false)
+    expect(handle.draftPersistenceMode.value).toBe('memory')
+    await handle.discardDraft()
+    handle.end()
+  })
+})

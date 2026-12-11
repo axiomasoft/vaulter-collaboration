@@ -131,7 +131,11 @@ final readonly class Checkpoint
                 'updated_at' => $now,
             ]);
 
-            return new CheckpointResult(checkpointVersion: $outcome->stateVersion, markerCleared: $markerCleared);
+            return new CheckpointResult(
+                checkpointVersion: $outcome->stateVersion,
+                markerCleared: $markerCleared,
+                revisionId: $outcome->revisionId,
+            );
         });
     }
 }

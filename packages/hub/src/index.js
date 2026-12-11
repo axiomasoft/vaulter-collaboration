@@ -600,6 +600,7 @@ async function boot({ processRef = process, exit = (code) => process.exit(code) 
     events: {
       protocolMismatch: () => persistence.reportProtocolMismatch(),
       compacted: ({ seconds }) => metrics.compactionSeconds.observe(seconds),
+      published: (outcome) => persistence.broadcastCheckpoint(outcome),
     },
   })
   const revocation = server.vaulterRevocation
@@ -607,6 +608,7 @@ async function boot({ processRef = process, exit = (code) => process.exit(code) 
   const control = createControlChannel({
     revocation,
     rooms: persistence.strictControl,
+    wakeCompaction: () => worker.wake(),
     verifyCommand: persistence.strictCapable ? async ({ document_id, generation, range }) => {
       const { log } = await backend.nextCommand({ document_id, generation, read_log: true })
       return { generation: log.generation, position: log.head_seq, ...await verifyCurrentRange(log, range) }

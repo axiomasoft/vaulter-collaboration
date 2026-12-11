@@ -491,6 +491,8 @@ export function createPersistence({
   const contexts = new WeakMap()
   /** connection → the room it joined. */
   const roomOf = new WeakMap()
+  /** connection → fixed-window counter for {"t":"seen"} relays. */
+  const seenRate = new WeakMap()
   /** documentName → the direct connections open on it (Hocuspocus names them to no hook). */
   const directConnections = new Map()
   /** Writers set read-only while writes are stopped; given back their writes when they reopen. */
@@ -837,8 +839,11 @@ export function createPersistence({
 
   function statusMessage(documentName) {
     const reason = stopReasonFor(documentName)
+    const profile = rooms.get(documentName)?.strict ? 'strict' : 'standard'
 
-    return reason === null ? { t: 'status', mode, writes: 'open' } : { t: 'status', mode, writes: 'stopped', reason }
+    return reason === null
+      ? { t: 'status', mode, profile, writes: 'open' }
+      : { t: 'status', mode, profile, writes: 'stopped', reason }
   }
 
   /** While a room takes no writes, a writer is read-only: Hocuspocus drops its sync writes. */
@@ -1288,7 +1293,65 @@ export function createPersistence({
       : withoutTraceContext(handleLegacy)
   }
 
-  /** Overlay invalidations and envelopes share the stateless channel. */
+  function allowSeen(connection) {
+    const now = clock()
+    const bucket = seenRate.get(connection)
+    if (!bucket || now - bucket.windowStart >= 1000) {
+      seenRate.set(connection, { windowStart: now, count: 1 })
+      return true
+    }
+    if (bucket.count >= 15) {
+      return false
+    }
+    bucket.count++
+    return true
+  }
+
+  /** Broadcast a checkpoint completion frame (with optional revision_id) to matching open rooms. */
+  function broadcastCheckpoint({ document: nodeId, generation, revisionId = null, checkpointVersion = null, coveredThrough = null, seq = null } = {}) {
+    if (typeof nodeId !== 'string' || nodeId === '' || !Number.isInteger(generation)) {
+      return 0
+    }
+    const frame = {
+      t: 'checkpoint',
+      g: generation,
+      seq: seq ?? coveredThrough ?? null,
+      checkpoint_version: checkpointVersion,
+      revision_id: typeof revisionId === 'string' && revisionId !== '' ? revisionId : null,
+    }
+    const payload = JSON.stringify(frame)
+    const suffix = `.${nodeId}.${generation}`
+    let delivered = 0
+
+    for (const [documentName, room] of rooms.entries()) {
+      if (room.generation !== generation || fenced.has(documentName)) {
+        continue
+      }
+      if (documentName !== nodeId && !documentName.endsWith(suffix)) {
+        continue
+      }
+      if (typeof room.document?.broadcastStateless === 'function') {
+        try {
+          room.document.broadcastStateless(payload)
+          delivered++
+        } catch {
+          // Best-effort live room signal.
+        }
+      } else {
+        const peers = allConnections(documentName)
+        if (peers.length > 0) {
+          for (const peer of peers) {
+            send(peer, frame)
+          }
+          delivered++
+        }
+      }
+    }
+
+    return delivered
+  }
+
+  /** Overlay invalidations, seen relays and envelopes share the stateless channel. */
   async function onStateless({ connection, documentName, document, payload, instance: hocuspocus }) {
     bind(hocuspocus)
 
@@ -1317,6 +1380,31 @@ export function createPersistence({
         && (!room.strict || context.boundClientId) && !fenced.has(documentName) && !writesStopped
         && limit.admitWrite(documentName, 'envelope')) {
         document.broadcastStateless('{"t":"overlay"}')
+      }
+    } else if (message?.t === 'seen'
+      && typeof payload === 'string'
+      && Buffer.byteLength(payload, 'utf8') <= 1024
+      && Object.keys(message).every((key) => key === 't' || key === 'g' || key === 'sv')
+      && Number.isInteger(message.g)
+      && typeof message.sv === 'string'
+      && message.sv.length > 0
+      && message.sv.length <= 512
+      && BASE64.test(message.sv)) {
+      const context = contexts.get(connection)
+      const room = rooms.get(documentName)
+      if (context && room && room.document === document && roomOf.get(connection) === documentName
+        && !fenced.has(documentName) && message.g === room.generation && allowSeen(connection)) {
+        const relay = {
+          t: 'seen',
+          g: message.g,
+          sv: message.sv,
+          ...(context.userId !== undefined && context.userId !== null ? { from: String(context.userId) } : {}),
+        }
+        for (const peer of allConnections(documentName)) {
+          if (peer !== connection) {
+            send(peer, relay)
+          }
+        }
       }
     }
   }
@@ -1539,6 +1627,7 @@ export function createPersistence({
     onDisconnect,
     afterUnloadDocument,
     serverWrite,
+    broadcastCheckpoint,
     reportProtocolMismatch,
     protocolCompatible,
     stopWrites,

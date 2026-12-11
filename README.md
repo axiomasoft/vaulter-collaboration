@@ -54,3 +54,5 @@ npm run check:hub && npm test
 ## Node image
 
 The root `Dockerfile` is the Node 26.13.1 image template (`node:26.13.1-bookworm-slim`, `libatomic1`, `RUN node -e "process.exit(0)"`). The published hub image context is `packages/hub`.
+
+The [virtual office roadmap](OFFICE-ROADMAP.md) covers integration, draft recovery and review.

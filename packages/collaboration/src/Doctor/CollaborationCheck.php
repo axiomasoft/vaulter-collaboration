@@ -11,6 +11,7 @@ use Packman\Doctor\Data\DoctorContext;
 use Packman\Doctor\Data\DoctorFinding;
 use Throwable;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
 use Vaulter\Collaboration\Drain\DrainState;
 
 /**
@@ -26,7 +27,12 @@ final readonly class CollaborationCheck implements DoctorCheck
     /** Cache drivers no other process sees. */
     private const array LOCAL_CACHE_DRIVERS = ['array', 'null'];
 
-    public function __construct(private CollaborationOptions $config, private Repository $settings, private DrainState $draining) {}
+    public function __construct(
+        private CollaborationOptions $config,
+        private Repository $settings,
+        private DrainState $draining,
+        private CollaborationDiagnostics $diagnostics,
+    ) {}
 
     public function key(): string
     {
@@ -102,6 +108,11 @@ final readonly class CollaborationCheck implements DoctorCheck
             }
         }
 
+        $lag = $this->compactionLagWarning();
+        if ($lag !== null) {
+            $warnings[] = $lag;
+        }
+
         if ($problems === [] && $warnings === []) {
             return [DoctorFinding::ok(code: 'collaboration.hub_ok', message: 'The collaboration settings are complete.', evidence: $evidence)];
         }
@@ -109,6 +120,33 @@ final readonly class CollaborationCheck implements DoctorCheck
         return [
             ...array_map(static fn (array $problem): DoctorFinding => DoctorFinding::error(code: $problem[0], message: $problem[1], remediation: $problem[2], evidence: $evidence), $problems),
             ...array_map(static fn (array $warning): DoctorFinding => DoctorFinding::warning(code: $warning[0], message: $warning[1], remediation: $warning[2], evidence: $evidence), $warnings),
+        ];
+    }
+
+    /** @return array{0: string, 1: string, 2: string}|null */
+    private function compactionLagWarning(): ?array
+    {
+        try {
+            $report = $this->diagnostics->pendingSummary(limit: 1);
+        } catch (Throwable) {
+            return null;
+        }
+
+        $maxAge = $this->config->compactionTriggerAge() * 2;
+        $staleAge = $report->oldestTailAgeSeconds !== null && $report->oldestTailAgeSeconds > $maxAge;
+        if (!$staleAge && $report->expiredLeasesCount === 0) {
+            return null;
+        }
+
+        return [
+            'collaboration.compaction_lag',
+            sprintf(
+                'Collaboration compaction is lagging (%d pending document(s), oldest tail age %s, expired leases %d).',
+                $report->totalPendingDocuments,
+                $report->oldestTailAgeSeconds === null ? 'n/a' : $report->oldestTailAgeSeconds.'s',
+                $report->expiredLeasesCount,
+            ),
+            'ensure the collaboration hub compaction worker is running and inspect with vaulter:collaboration:status',
         ];
     }
 

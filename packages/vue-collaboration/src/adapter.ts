@@ -1,4 +1,4 @@
-import { computed } from 'vue'
+import { computed, type ComputedRef } from 'vue'
 import type { CollaborationAdapter, CollaborationHandle, VaulterClient } from '@vaulter/vue'
 import type { CollaborationTransportOptions } from './transport'
 import { useCollaboration, type EnvelopeSettings, type UseCollaborationOptions, type UseCollaborationReturn } from './useCollaboration'
@@ -15,8 +15,12 @@ export interface CreateCollaborationAdapterOptions {
   draftPersistence?: UseCollaborationOptions['draftPersistence']
 }
 
-export type VueCollaborationHandle = CollaborationHandle
-  & Pick<UseCollaborationReturn, 'awareness' | 'overlayEvents' | 'invalidateOverlay' | 'draft'>
+export type VueCollaborationHandle = Omit<CollaborationHandle, 'draftPersistence'>
+  & Pick<UseCollaborationReturn, 'awareness' | 'overlayEvents' | 'invalidateOverlay' | 'draft' | 'evidence' | 'discardDraft'>
+  & {
+    readonly draftPersistence: ComputedRef<boolean>
+    readonly draftPersistenceMode: UseCollaborationReturn['draftPersistence']
+  }
 
 export interface VueCollaborationAdapter extends CollaborationAdapter {
   open(...args: Parameters<CollaborationAdapter['open']>): Promise<VueCollaborationHandle>
@@ -74,6 +78,10 @@ export function createCollaborationAdapter(options: CreateCollaborationAdapterOp
         overlayEvents: collaboration.overlayEvents,
         invalidateOverlay: collaboration.invalidateOverlay,
         draft: collaboration.draft,
+        draftPersistence: computed(() => collaboration.draftPersistence.value === 'indexeddb'),
+        draftPersistenceMode: collaboration.draftPersistence,
+        discardDraft: collaboration.discardDraft,
+        evidence: collaboration.evidence,
         schemaOutdated: collaboration.schemaOutdated,
         schemaVersion: computed(() => collaboration.session.value?.schema_version ?? null),
         error: collaboration.error,

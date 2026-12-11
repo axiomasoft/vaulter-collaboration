@@ -1,8 +1,9 @@
-import { Extension, Mark } from '@tiptap/core'
+import { Extension, Mark, Node } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import Link from '@tiptap/extension-link'
 import Image from '@tiptap/extension-image'
 import { Table, TableCell, TableHeader, TableRow } from '@tiptap/extension-table'
+import { config, parseExtraExtensions } from './config.js'
 
 // The TipTap extensions the hub builds a room from when a document has no Yjs state
 // yet (one-time seed from its JSON) and projects back to JSON on every store. They
@@ -98,8 +99,59 @@ const TYPES = {
 
 export const SUPPORTED_TYPES = Object.freeze(Object.keys(TYPES))
 
-/** Activate optional marks only when one of the original documents uses them. */
-export function extensionsFor(type, ...originals) {
+function compileSingleExtension(spec) {
+  const attrs = spec.attrs
+    ? Object.fromEntries(
+        Object.entries(spec.attrs).map(([attrName, def]) => [
+          attrName,
+          { default: def && Object.hasOwn(def, 'default') ? def.default : null },
+        ]),
+      )
+    : null
+
+  if (spec.type === 'mark') {
+    return Mark.create({
+      name: spec.name,
+      ...(spec.inclusive !== undefined ? { inclusive: spec.inclusive } : {}),
+      ...(spec.excludes !== undefined ? { excludes: spec.excludes } : {}),
+      ...(spec.keepOnSplit !== undefined ? { keepOnSplit: spec.keepOnSplit } : {}),
+      ...(attrs ? { addAttributes: () => attrs } : {}),
+      parseHTML: () => [{ tag: spec.name }],
+      renderHTML: ({ HTMLAttributes }) => [spec.name, HTMLAttributes, 0],
+    })
+  }
+
+  const inline = spec.inline === true
+  const atom = spec.atom === true
+  return Node.create({
+    name: spec.name,
+    group: spec.group ?? (inline ? 'inline' : 'block'),
+    inline,
+    atom,
+    ...(spec.content !== undefined ? { content: spec.content } : (!atom ? { content: 'inline*' } : {})),
+    ...(spec.selectable !== undefined ? { selectable: spec.selectable } : {}),
+    ...(spec.draggable !== undefined ? { draggable: spec.draggable } : {}),
+    ...(attrs ? { addAttributes: () => attrs } : {}),
+    parseHTML: () => [{ tag: spec.name }],
+    renderHTML: ({ HTMLAttributes }) => (atom ? [spec.name, HTMLAttributes] : [spec.name, HTMLAttributes, 0]),
+  })
+}
+
+export function compileExtraExtensions(rawOrSpecs = config.extraExtensions) {
+  const { specs, error } = Array.isArray(rawOrSpecs)
+    ? parseExtraExtensions(rawOrSpecs)
+    : parseExtraExtensions(rawOrSpecs)
+  if (error) {
+    throw new Error(error)
+  }
+
+  return specs.map((spec) => ({
+    documentTypes: spec.documentTypes,
+    extension: compileSingleExtension(spec),
+  }))
+}
+
+export function extensionsForWithExtras(type, extraSpecs = config.extraExtensions, ...originals) {
   if (!Object.hasOwn(TYPES, type)) {
     throw new Error(`The hub has no TipTap schema for document type "${type}"`)
   }
@@ -108,7 +160,17 @@ export function extensionsFor(type, ...originals) {
   for (const extension of OPTIONAL_MARKS[type] ?? []) {
     if (originals.some((document) => !marksIn(document, extension.name).next().done)) extensions.push(extension)
   }
+  for (const entry of compileExtraExtensions(extraSpecs)) {
+    if (entry.documentTypes.includes(type)) {
+      extensions.push(entry.extension)
+    }
+  }
   return extensions
+}
+
+/** Activate optional marks only when one of the original documents uses them. */
+export function extensionsFor(type, ...originals) {
+  return extensionsForWithExtras(type, config.extraExtensions, ...originals)
 }
 
 function* marksIn(node, name) {

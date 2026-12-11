@@ -8,6 +8,8 @@ use Packman\Doctor\Data\DoctorFinding;
 use Packman\Doctor\Enums\Severity as DoctorSeverity;
 use Vaulter\Collaboration\Drain\DrainState;
 use Vaulter\Collaboration\Providers\CollaborationRegistrar;
+use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
+use Vaulter\Collaboration\Tests\Support\Compaction;
 use Vaulter\Doctor\DoctorRunner;
 
 /** @return list<DoctorFinding> */
@@ -131,4 +133,16 @@ it('repeats the collaboration configuration validation as one of the config vali
 
     expect($finding->severity)->toBe(DoctorSeverity::Error)
         ->and($finding->evidence['validator'])->toBe(CollaborationRegistrar::class);
+});
+
+it('warns when uncheckpointed collaboration tails lag past twice trigger_age', function (): void {
+    Hub::configure();
+    $node = Hub::document();
+    Compaction::append($node, 'laggy-u1', seed: true);
+    $this->travel(config('vaulter-collaboration.compaction.trigger_age', 600) * 2 + 10)->seconds();
+    configureHub();
+
+    $codes = array_map(static fn (DoctorFinding $finding): string => $finding->code, collaborationFindings());
+
+    expect($codes)->toContain('collaboration.compaction_lag');
 });

@@ -101,6 +101,7 @@ export function createWorker({
   let running = false
   let timer = null
   let current = null
+  let wakePending = false
 
   function emit(name, payload) {
     try {
@@ -233,7 +234,16 @@ export function createWorker({
       }
 
       // The publication spent the lease: the generation can be leased again at once.
-      return result(entry, OUTCOME.PUBLISHED, { markerCleared: answer.markerCleared, checkpointVersion: answer.checkpointVersion, coveredThrough: compacted.coveredThrough, retryAt: clock() })
+      const publishedOutcome = result(entry, OUTCOME.PUBLISHED, {
+        markerCleared: answer.markerCleared,
+        checkpointVersion: answer.checkpointVersion,
+        coveredThrough: compacted.coveredThrough,
+        revisionId: answer.revisionId ?? null,
+        retryAt: clock(),
+      })
+      emit('published', publishedOutcome)
+
+      return publishedOutcome
     }
 
     if (series.exhausted) {
@@ -332,7 +342,9 @@ export function createWorker({
     current = null
 
     if (running) {
-      schedule(pass?.ok && pass.entries >= batch ? 0 : intervalMs)
+      const immediate = wakePending || (pass?.ok && pass.entries >= batch)
+      wakePending = false
+      schedule(immediate ? 0 : intervalMs)
     }
   }
 
@@ -346,9 +358,27 @@ export function createWorker({
     schedule(0)
   }
 
+  /** Wake the worker loop immediately (used on compaction_wakeup control signals). */
+  function wake() {
+    if (!running) {
+      return false
+    }
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+      schedule(0)
+
+      return true
+    }
+    wakePending = true
+
+    return true
+  }
+
   /** Stop the cycle; resolves once the pass in flight (if any) has ended. */
   async function stop() {
     running = false
+    wakePending = false
 
     if (timer) {
       clearTimeout(timer)
@@ -453,6 +483,7 @@ export function createWorker({
   return {
     runOnce,
     start,
+    wake,
     stop,
     drain,
     hubId,

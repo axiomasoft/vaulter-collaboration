@@ -77,9 +77,15 @@ final readonly class NativeJournal
             throw new RoomWriteConflict('checkpoint_moved');
         }
         $this->rooms->assertOwner($document, $owner, $fence);
+        $now = $this->tables->leaseClock();
         $this->tables->rows('collaboration_heads', $document->documentId, $document->generation)->update([
             'checkpoint_seq' => $checkpoint->coveredThrough,
             'checkpoint_version' => $outcome->stateVersion,
+            'tail_bytes' => 0,
+            'tail_wire_bytes' => 0,
+            'tail_oldest_at' => null,
+            'tail_latest_at' => null,
+            'updated_at' => $now,
         ]);
         $this->draining->assertAccepting();
 

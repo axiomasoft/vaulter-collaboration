@@ -50,11 +50,14 @@ The queue holds 1000 updates / 8 MiB by default (`envelope: { maxQueuedUpdates, 
 
 ## API
 
-- `createCollaborationAdapter({ client?, providers?, envelope? })` — the adapter for `VaulterPlugin`.
-- `useCollaboration(nodeId, { client, supportedSchemaVersion, onEpochChanged, envelope })` — `doc` (a `Y.Doc`, **replaced**
-  when the hub ends the generation: rebind the editor), `session`, `status`, `readOnly`, `schemaOutdated`, `connecting`,
-  `connected`, `collaborators`, `error`, `connect()`, `disconnect()`, `dispose()`.
-- Building blocks: `createEnvelopeQueue`, `deriveStatus`, `sha256Hex`, `toBase64`, `uuidV4`, `fetchCollaborationSession`,
+- `createCollaborationAdapter({ client?, providers?, envelope?, draftPersistence? })` — the adapter for `VaulterPlugin`.
+- `useCollaboration(nodeId, { client, supportedSchemaVersion, onEpochChanged, envelope, draftPersistence })` — `doc` (a `Y.Doc`, **replaced**
+  when the hub ends the generation: rebind the editor), `session`, `status`, `evidence` (4-stage durability stages:
+  `idle` → `local_draft` → `synced_to_peers` → `persisted` → `checkpointed_revision`), `draft`, `draftPersistence`,
+  `discardDraft()`, `readOnly`, `schemaOutdated`, `connecting`, `connected`, `collaborators`, `error`, `connect()`,
+  `disconnect()`, `dispose()`.
+- Building blocks: `createEnvelopeQueue`, `deriveStatus`, `deriveDurabilityEvidence`, `materializeDraftDoc`,
+  `extractDraftText`, `inspectDraft`, `sha256Hex`, `toBase64`, `fromBase64`, `uuidV4`, `fetchCollaborationSession`,
   `openCollaborationTransport` and the close-code constants (`EPOCH_CHANGED_CODE` 4409, `TOKEN_EXPIRED_CODE` 4001,
   `FORBIDDEN_CODE` 4403, `STORE_REFUSED_CODE` 4422).
 

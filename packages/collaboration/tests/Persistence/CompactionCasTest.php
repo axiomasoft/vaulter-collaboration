@@ -216,10 +216,17 @@ it('publishes and answers over HTTP with the new checkpoint version and the mark
         'content' => Hub::tiptap('Over HTTP'),
     ];
 
-    Hub::callV2('checkpoint', $body, token: null)
+    $response = Hub::callV2('checkpoint', $body, token: null)
         ->assertOk()
-        ->assertHeader('X-Vaulter-Collab-Protocol', '2')
-        ->assertExactJson(['checkpoint_version' => Hub::aggregate($this->node)->state_version, 'marker_cleared' => true]);
+        ->assertHeader('X-Vaulter-Collab-Protocol', '2');
+    $aggregate = Hub::aggregate($this->node);
+    $revisionId = $response->json('revision_id');
+    expect($revisionId === null || is_string($revisionId))->toBeTrue();
+    $response->assertExactJson([
+        'checkpoint_version' => $aggregate->state_version,
+        'marker_cleared' => true,
+        'revision_id' => $revisionId,
+    ]);
     Hub::callV2('checkpoint', $body, token: null)
         ->assertStatus(409)
         ->assertJsonPath('code', 'collaboration_checkpoint_conflict')

@@ -1,9 +1,16 @@
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue'
-import { Doc as YDoc } from 'yjs'
+import { Doc as YDoc, encodeStateAsUpdate, encodeStateVector } from 'yjs'
 import type { CollaborationSession, CollaborationStatus, NodeId, VaulterClient } from '@vaulter/vue'
-import { createEnvelopeQueue, type EnvelopeQueue, type EnvelopeQueueOptions } from './envelope'
+import type { CollaborationDraft } from './draft'
+import {
+  createEnvelopeQueue,
+  DEFAULT_MAX_QUEUED_BYTES,
+  toBase64,
+  type EnvelopeQueue,
+  type EnvelopeQueueOptions,
+} from './envelope'
 import { fetchCollaborationSession, type CollaborationOptions } from './session'
-import { deriveStatus } from './status'
+import { deriveDurabilityEvidence, deriveStatus, type CollaborationEvidence } from './status'
 import {
   openCollaborationTransport,
   writerBinding,
@@ -27,10 +34,7 @@ export type EnvelopeSettings = Pick<
   'maxQueuedUpdates' | 'maxQueuedBytes' | 'newId' | 'hash' | 'schedule'
 >
 
-export interface CollaborationDraft {
-  readonly generation: number
-  readonly envelopes: readonly string[]
-}
+export type { CollaborationDraft }
 
 export interface DraftPersistenceOptions {
   /** Stable authenticated host identities. Use an actor id qualified by its type. */
@@ -100,6 +104,10 @@ export interface UseCollaborationReturn {
   doc: ShallowRef<YDoc>
   /** The latest retired generation with unacknowledged edits, kept until disposal. */
   draft: Readonly<ShallowRef<CollaborationDraft | null>>
+  /** Where retired drafts are stored ('indexeddb' | 'memory' | 'unavailable'). */
+  draftPersistence: Readonly<Ref<'indexeddb' | 'memory' | 'unavailable'>>
+  /** Explicitly discard any retained retired draft (in memory and IndexedDB). */
+  discardDraft: () => Promise<void>
   awareness: ComputedRef<AwarenessLike | null>
   overlayEvents: (handler: (event: CollaborationOverlayEvent) => void) => () => void
   invalidateOverlay: () => void
@@ -121,6 +129,8 @@ export interface UseCollaborationReturn {
   schemaOutdated: Ref<boolean>
   /** The save status of the local edits; only the backend's ack makes it `saved`. */
   status: Ref<CollaborationStatus>
+  /** Structured 4-stage durability evidence (idle -> local_draft -> synced_to_peers -> persisted -> checkpointed_revision). */
+  evidence: ComputedRef<CollaborationEvidence>
   /** The remote participants (awareness); empty when the transport has no presence. */
   collaborators: Ref<Collaborator[]>
   /** Any error from the session fetch / build / save. */
@@ -157,7 +167,13 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
 
   const doc = shallowRef(new YDoc())
   const draft = shallowRef<CollaborationDraft | null>(null)
-  const storedDrafts = options.draftPersistence && indexedDrafts(options.draftPersistence, nodeId)
+  const hasIndexedDb = typeof globalThis.indexedDB !== 'undefined'
+  const draftPersistenceMode = ref<'indexeddb' | 'memory' | 'unavailable'>(
+    options.draftPersistence ? (hasIndexedDb ? 'indexeddb' : 'unavailable') : 'memory',
+  )
+  const storedDrafts = options.draftPersistence && hasIndexedDb
+    ? indexedDrafts(options.draftPersistence, nodeId)
+    : undefined
   const session = shallowRef<CollaborationSession | null>(null)
   const handle = shallowRef<CollaborationTransportHandle | null>(null)
   const awareness = computed(() => handle.value?.provider.awareness ?? null)
@@ -170,10 +186,48 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   const freshDocPending = ref(false)
   const schemaOutdated = ref(false)
   const status = ref<CollaborationStatus>('pending')
+  const evidenceTick = ref(0)
   const collaborators = ref<Collaborator[]>([])
   const error = ref<unknown>(null)
   const readOnly = computed(() => freshDocPending.value || sessionReadOnly.value || queueFailed.value || refused.value
     || (session.value?.options.writer_binding === true && !writerBinding(doc.value).ready.value))
+
+  let lastSyncedAt: string | null = null
+  let lastPersistedAt: string | null = null
+  let lastCheckpointedAt: string | null = null
+  let lastCheckpointedRevisionId: string | null = null
+  let peerSeenCount = 0
+  let syncedPeerClock = 0
+  let ackedClock = 0
+  let checkpointedClock = 0
+  let seenTimer: ReturnType<typeof setTimeout> | undefined
+
+  const evidence = computed<CollaborationEvidence>(() => {
+    void evidenceTick.value
+    const currentDraft = draft.value
+    const failed = queueFailed.value || refused.value || (error.value !== null && !connected.value && (queue?.pendingCount ?? 0) === 0 && currentDraft === null)
+
+    return deriveDurabilityEvidence({
+      synced: connected.value,
+      pending: queue?.pendingCount ?? 0,
+      acknowledged: queue?.acknowledged ?? false,
+      failed,
+      draftBytes: currentDraft?.bytes ?? 0,
+      hubMode: queue?.hubMode ?? null,
+      profile: queue?.profile ?? null,
+      stopReason: queue?.stopReason ?? null,
+      localClock: queue?.localClock ?? 0,
+      syncedPeerClock,
+      ackedClock,
+      checkpointedClock,
+      peerSeenCount,
+      lastSyncedAt,
+      lastPersistedAt,
+      lastCheckpointedAt,
+      lastCheckpointedRevisionId,
+      lastReceipt: queue?.lastReceipt ?? null,
+    })
+  })
 
   let stopWatchers: Array<() => void> = []
   // Every connect(), reopen and disconnect() starts a new generation. A session answer that
@@ -193,8 +247,13 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     draftWork = draftWork.then(async () => {
       try {
         await action(storedDrafts)
-      } catch (caught) {
-        if (mine === generation && error.value === null) error.value = caught
+        if (mine === generation && draftPersistenceMode.value === 'unavailable') {
+          draftPersistenceMode.value = 'indexeddb'
+        }
+      } catch {
+        if (mine === generation) {
+          draftPersistenceMode.value = 'unavailable'
+        }
       }
     })
   }
@@ -203,8 +262,18 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     if (draft.value !== null) return
     persistDraft(async (store) => {
       const restored = await store.load()
-      if (mine === generation && draft.value === null) draft.value = restored
+      if (mine === generation && draft.value === null && restored !== null) {
+        draft.value = restored
+        evidenceTick.value += 1
+      }
     })
+  }
+
+  async function discardDraft(): Promise<void> {
+    draft.value = null
+    evidenceTick.value += 1
+    persistDraft(store => store.clear())
+    await draftWork
   }
 
   function refreshStatus(): void {
@@ -215,6 +284,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       acknowledged: queue?.acknowledged ?? false,
       failed: queueFailed.value || refused.value,
     })
+    evidenceTick.value += 1
   }
 
   function dropQueue(): void {
@@ -256,8 +326,15 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       sessionReadOnly.value = resolved.readOnly
       return resolved.session
     } catch (caught) {
+      const httpStatus = (caught as { status?: unknown })?.status
+      if (httpStatus === 401 || httpStatus === 403) {
+        draft.value = null
+        sessionReadOnly.value = true
+        persistDraft(store => store.clear())
+      }
       if (mine === generation) {
         error.value = caught
+        refreshStatus()
       }
       throw caught
     } finally {
@@ -270,6 +347,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   function teardown(): void {
     clearTimeout(reconnectTimer)
     reconnectTimer = undefined
+    clearTimeout(seenTimer)
+    seenTimer = undefined
     for (const stop of stopWatchers) {
       stop()
     }
@@ -285,10 +364,29 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
 
   function resetDoc(keepDraft = true): void {
     if (keepDraft && queue !== null && queue.pendingCount > 0) {
-      const retired = Object.freeze({ generation: queue.generation, envelopes: queue.snapshot() })
+      const encoded = encodeStateAsUpdate(doc.value)
+      const maxDraftBytes = options.envelope?.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES
+      const stateBase64 = encoded.byteLength > 0 && encoded.byteLength <= maxDraftBytes ? toBase64(encoded) : undefined
+      const capturedAt = new Date().toISOString()
+      const retired: CollaborationDraft = Object.freeze({
+        generation: queue.generation,
+        envelopes: queue.snapshot(),
+        bytes: queue.pendingBytes,
+        updatedAt: capturedAt,
+        capturedAt,
+        pendingCount: queue.pendingCount,
+        ...(stateBase64 !== undefined ? { stateBase64 } : {}),
+      })
       draft.value = retired
       persistDraft(store => store.save(retired))
     }
+    syncedPeerClock = 0
+    ackedClock = 0
+    checkpointedClock = 0
+    peerSeenCount = 0
+    lastPersistedAt = null
+    lastCheckpointedAt = null
+    lastCheckpointedRevisionId = null
     dropQueue()
     doc.value.destroy()
     doc.value = new YDoc()
@@ -297,15 +395,48 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   function open(resolved: CollaborationSession): CollaborationTransportHandle {
     const live = openCollaborationTransport(resolved, { doc: doc.value, ...options.providers })
     const updates = queueFor(resolved.generation)
+    const activeDoc = doc.value
+
+    if (live.connected.value && lastSyncedAt === null) {
+      lastSyncedAt = new Date().toISOString()
+    }
+
+    function scheduleSeen(): void {
+      if (seenTimer !== undefined || !connected.value) return
+      seenTimer = setTimeout(() => {
+        seenTimer = undefined
+        if (!connected.value || doc.value !== activeDoc) return
+        try {
+          live.sendStateless(JSON.stringify({
+            t: 'seen',
+            g: resolved.generation,
+            sv: toBase64(encodeStateVector(activeDoc)),
+          }))
+        } catch {
+          // Best-effort telemetry.
+        }
+      }, 100)
+    }
+
+    const onRemoteUpdate = (_update: Uint8Array, origin: unknown): void => {
+      if (live.provider.remoteOrigin !== undefined && origin === live.provider.remoteOrigin && connected.value) {
+        scheduleSeen()
+      }
+    }
+    activeDoc.on('update', onRemoteUpdate)
 
     updates.bind({ send: live.sendStateless, remoteOrigin: live.provider.remoteOrigin })
     handle.value = live
     connected.value = live.connected.value
     collaborators.value = live.collaborators.value
     stopWatchers.push(
+      () => activeDoc.off('update', onRemoteUpdate),
       watch(live.connected, (value) => {
         connected.value = value
-        if (value) reconnectAttempts = 0
+        if (value) {
+          reconnectAttempts = 0
+          lastSyncedAt = new Date().toISOString()
+        }
         updates.setReady(value)
         refreshStatus()
       }, { flush: 'sync' }),
@@ -315,7 +446,37 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
           for (const handler of overlayHandlers) handler({ t: 'overlay' })
           return
         }
-        updates.receive(message)
+        let parsed: Record<string, unknown> | null = null
+        try {
+          const decoded = JSON.parse(message) as unknown
+          if (typeof decoded === 'object' && decoded !== null) {
+            parsed = decoded as Record<string, unknown>
+          }
+        } catch {
+          // Ignore malformed JSON frames.
+        }
+
+        if (updates.receive(message)) {
+          if (parsed?.t === 'ack' && (parsed.g === undefined || parsed.g === resolved.generation)) {
+            lastPersistedAt = new Date().toISOString()
+            ackedClock = updates.localClock
+            refreshStatus()
+          }
+          return
+        }
+
+        if (parsed?.t === 'seen' && parsed.g === resolved.generation) {
+          peerSeenCount += 1
+          syncedPeerClock = Math.max(syncedPeerClock, updates.localClock)
+          refreshStatus()
+        } else if (parsed?.t === 'checkpoint' && parsed.g === resolved.generation) {
+          if (typeof parsed.revision_id === 'string' && parsed.revision_id !== '') {
+            lastCheckpointedRevisionId = parsed.revision_id
+            lastCheckpointedAt = new Date().toISOString()
+            checkpointedClock = updates.localClock
+          }
+          refreshStatus()
+        }
       }),
       live.onEnd(reopen),
     )
@@ -426,6 +587,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   return {
     doc,
     draft,
+    draftPersistence: draftPersistenceMode,
+    discardDraft,
     awareness,
     overlayEvents: (handler) => {
       overlayHandlers.add(handler)
@@ -441,6 +604,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     readOnly,
     schemaOutdated,
     status,
+    evidence,
     collaborators,
     error,
     connect,

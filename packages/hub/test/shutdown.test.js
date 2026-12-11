@@ -510,7 +510,7 @@ test('(a) while draining no connection gets in and no write is admitted; pending
   assert.deepEqual(late.closed, [{ code: 4503, reason: 'draining' }])
 
   // The established writer stays connected but writes nothing: sync writes are dropped, envelopes refused.
-  assert.deepEqual(writer.of('status').at(-1), { t: 'status', mode: 'buffered', writes: 'stopped', reason: 'draining' })
+  assert.deepEqual(writer.of('status').at(-1), { t: 'status', mode: 'buffered', profile: 'standard', writes: 'stopped', reason: 'draining' })
   assert.equal(writer.readOnly, true)
   writer.readOnly = false
   const name = Buffer.from(ROOM)
