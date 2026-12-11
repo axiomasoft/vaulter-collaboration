@@ -179,10 +179,17 @@ it('refuses a missing tenant claim and wrong or malformed values', function (): 
 });
 
 it('accepts a future nbf within the leeway and refuses it beyond', function (): void {
-    $now = now()->getTimestamp();
+    // Freeze the clock: with a moving clock a second ticking between $now and verification turns nbf +31 into +30.
+    $oldNow = Carbon::getTestNow();
+    try {
+        Carbon::setTestNow(Carbon::createFromTimestamp(1000));
+        $now = now()->getTimestamp();
 
-    expect(($this->verify)(claimsToken($this, ['nbf' => $now + 30, 'iat' => $now + 30, 'exp' => $now + 330])))->toBeInstanceOf(CollaborationCall::class)
-        ->and(($this->verify)(claimsToken($this, ['nbf' => $now + 31, 'iat' => $now + 31, 'exp' => $now + 331])))->toBeNull();
+        expect(($this->verify)(claimsToken($this, ['nbf' => $now + 30, 'iat' => $now + 30, 'exp' => $now + 330])))->toBeInstanceOf(CollaborationCall::class)
+            ->and(($this->verify)(claimsToken($this, ['nbf' => $now + 31, 'iat' => $now + 31, 'exp' => $now + 331])))->toBeNull();
+    } finally {
+        Carbon::setTestNow($oldNow);
+    }
 });
 
 it('keeps the exact exp plus skew boundary without extra grace and restores the JWT globals', function (int $skew, int $exp, bool $accepted): void {
