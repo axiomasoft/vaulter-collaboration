@@ -27,8 +27,10 @@ changes ──► quality ──► php (8.4/8.5 × PostgreSQL 18.7/19.0, SQLite
    cancelled. A skipped lane (path filter) is allowed. Branch protection should require only
    `CI gate`.
 
-Triggers: pushes to `main`, `refactor/**`, `feat/**`, `fix/**`, `hotfix/**` and `chore/**`, pull
-requests, and manual `workflow_dispatch`. Concurrent runs on the same ref cancel the earlier one.
+Triggers: pushes to `main`, pull requests, and manual `workflow_dispatch`. A PR branch is tested by its
+`pull_request` run only (no second push run). A newer run of the same PR cancels the earlier one; runs on
+`main` are never cancelled. The PHP matrix covers PHP 8.4, 8.5 and 8.6 on PostgreSQL 18.7 and PostgreSQL
+19.0 on PHP 8.4 (four jobs instead of the full cross product of six).
 
 Actions are pinned by commit SHA (with a version comment). PHP and Node setup, Composer/npm
 caching, and workflow lint live in composite actions under `.github/actions/`. Composer downloads
