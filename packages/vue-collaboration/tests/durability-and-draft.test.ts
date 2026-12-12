@@ -58,6 +58,46 @@ describe('4-stage durability evidence & envelope receipts', () => {
     expect(deriveDurabilityEvidence({ ...base, failed: true }).stage).toBe('error')
   })
 
+  it('only credits a receipt for the pending bytes, generation and valid log position', async () => {
+    const hub = fakeProvider()
+    const descriptor = hocuspocusSession()
+    const session = { ...descriptor, options: { ...descriptor.options, writer_binding: true } }
+    const vm = useCollaboration('42', {
+      client: clientFor(vi.fn().mockResolvedValue(session)),
+      providers: { createHocuspocusProvider: () => hub.handle },
+    })
+    try {
+      await vm.connect()
+      hub.say({ t: 'binding', profile: 'strict', client_id: 0x80000001 })
+      hub.say({ t: 'status', writes: 'open', mode: 'durable', profile: 'strict' })
+      hub.setConnected(true)
+      vm.doc.value.getText('t').insert(0, 'pending')
+      const first = hub.envelopes()[0]
+      const ack = { t: 'ack', g: 0, id: first.id, h: first.h, seq: 2 }
+      for (const mismatch of [
+        { id: 'unknown' }, { g: 1 }, { g: '0' }, { g: undefined },
+        { h: '0'.repeat(64) }, { h: undefined }, { seq: 0 }, { seq: 1.5 }, { seq: undefined },
+      ]) {
+        hub.say({ ...ack, ...mismatch })
+        expect(vm.status.value).toBe('pending')
+        expect(vm.evidence.value.lastPersistedAt).toBeNull()
+        expect(vm.evidence.value.lastReceipt).toBeNull()
+      }
+      hub.setConnected(false)
+      hub.say({ t: 'binding', profile: 'strict', client_id: 0x80000001 })
+      hub.setConnected(true)
+      expect(hub.envelopes()).toEqual([first, first])
+      hub.say(ack)
+      expect(vm.status.value).toBe('saved')
+      const evidence = vm.evidence.value
+      hub.say({ ...ack, seq: 99 })
+      expect(vm.evidence.value.lastReceipt).toBe(evidence.lastReceipt)
+      expect(vm.evidence.value.lastPersistedAt).toBe(evidence.lastPersistedAt)
+    } finally {
+      vm.dispose()
+    }
+  })
+
   it('tracks seen -> ack -> checkpoint revision_id across live useCollaboration session', async () => {
     const hub = fakeProvider()
     const vm = useCollaboration('42', {

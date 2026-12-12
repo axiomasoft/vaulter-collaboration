@@ -506,8 +506,9 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
           }
         }
 
+        const previousReceipt = updates.lastReceipt
         if (updates.receive(message)) {
-          if (parsed?.t === 'ack' && (parsed.g === undefined || parsed.g === resolved.generation)) {
+          if (updates.lastReceipt !== previousReceipt) {
             lastPersistedAt = new Date().toISOString()
             ackedClock = updates.localClock
             refreshStatus()

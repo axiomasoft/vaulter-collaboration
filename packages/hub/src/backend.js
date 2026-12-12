@@ -449,6 +449,12 @@ export async function load({ token, room }, options = {}) {
   throw new Error(`collab/load failed (${response.status})`)
 }
 
+function updateReceiptMatches(ack, generation, updateId, sha256) {
+  return ack?.persisted === true && Number.isSafeInteger(ack.seq) && ack.seq > 0 &&
+    ack.generation === generation && ack.sha256 === sha256 &&
+    typeof ack.update_id === 'string' && ack.update_id.toLowerCase() === updateId.toLowerCase()
+}
+
 /**
  * ONE append attempt of an update: POST {room, generation, update_id, sha256, payload, origin}
  * (+ seed_state_version and the seed header for the seed of an empty log, which may carry a whole
@@ -475,7 +481,7 @@ export async function append({ token, room, generation, updateId, sha256, payloa
     const ack = response.body
 
     // A 2xx without a committed receipt is not an ack; the request is repeated as for a 5xx.
-    if (ack?.persisted !== true || !Number.isInteger(ack?.seq) || String(ack?.update_id).toLowerCase() !== String(updateId).toLowerCase()) {
+    if (!updateReceiptMatches(ack, generation, updateId, sha256)) {
       return { ok: false, status: 502, code: 'collaboration_invalid_receipt', retryAfterMs: null }
     }
 
@@ -505,7 +511,27 @@ function ownerCode(response) {
 export const acquireOwnership = (body, options = {}) => ownerCall('ownership/acquire', body, options)
 export const renewOwnership = (body, options = {}) => ownerCall('ownership/renew', body, options)
 export const nextCommand = (body, options = {}) => ownerCall('commands/next', body, options)
-export const settleCommand = (body, options = {}) => ownerCall('commands/settle', body, options)
+
+function commandResultMatches(result, request) {
+  // A prior owner may already have settled this row at a different base position.
+  if (result.generation !== request.generation || result.id !== request.id || result.fingerprint !== request.fingerprint) {
+    return false
+  }
+  if (result.state === 'rejected') {
+    return result.receipt_id === null && typeof result.rejection_code === 'string' && result.rejection_code !== ''
+  }
+  return result.state === 'committed' && typeof result.receipt_id === 'string' && result.receipt_id !== '' &&
+    Number.isSafeInteger(result.to_seq) && result.to_seq >= 0
+}
+
+export async function settleCommand(body, options = {}) {
+  const result = await ownerCall('commands/settle', body, options)
+  const valid = body.kind === 'seed'
+    ? updateReceiptMatches(result, body.generation, body.update.update_id, body.update.sha256)
+    : commandResultMatches(result, body)
+  if (!valid) throw new BackendRejection('commands/settle', 502, 'collaboration_invalid_receipt')
+  return result
+}
 
 /** A non-2xx answer: its status, problem code and, for a 429, the Retry-After wait. */
 function refusal(response) {

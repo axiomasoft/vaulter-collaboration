@@ -384,6 +384,27 @@ test('a 2xx without a committed receipt is not an ack', async (t) => {
   assert.equal(mock.appends().length, 2)
 })
 
+test('a late or mismatched receipt cannot settle another generation or payload', async (t) => {
+  const invalid = [{ generation: 1 }, { sha256: '0'.repeat(64) }, { seq: 0 }, { seq: Number.MAX_SAFE_INTEGER + 1 }]
+  const mock = await startMockBackend({
+    append(call, n) {
+      const result = receipt(call.body, 7)
+      Object.assign(result.body, invalid[n - 1])
+      return result
+    },
+  })
+  t.after(() => mock.close())
+  const { ledger } = ledgerFor(mock)
+  const entry = ledger.enqueue(record())
+  const { ack } = await entry.settled
+  assert.equal(ack.seq, 7)
+  const requests = mock.appends().map(call => call.body)
+  assert.equal(requests.length, invalid.length + 1)
+  for (const { update_id, generation, sha256, payload } of requests) {
+    assert.partialDeepStrictEqual(requests[0], { update_id, generation, sha256, payload })
+  }
+})
+
 test('pending bytes and age are reported per document and in total', async (t) => {
   const mock = await startMockBackend({ append: () => problem(503, 'down') })
   t.after(() => mock.close())
@@ -469,4 +490,41 @@ test('an epoch drop keeps the other generations in their order with their bytes'
   assert.deepEqual(mock.appends().map((call) => call.body.update_id), [records[0], records[1], records[3]].map((item) => item.updateId))
   assert.equal(ledger.pendingBytes(), 0)
   assert.equal(ledger.pendingCount(), 0)
+})
+
+test('settlement requires the same generation, journal row and fingerprint, even on a replay', async (t) => {
+  const request = { id: crypto.randomUUID(), kind: 'commit', fingerprint: 'ab'.repeat(32), generation: 1, base_seq: 3 }
+  const committed = {
+    id: request.id, generation: 1, fingerprint: request.fingerprint,
+    state: 'committed', receipt_id: crypto.randomUUID(), to_seq: 4,
+  }
+  let answer = committed
+  const mock = await startMockBackend({ 'commands/settle': () => ({ body: answer }) })
+  t.after(() => mock.close())
+  const settle = () => backend.settleCommand(request, mock.backendOptions)
+  for (const mismatch of [
+    { id: crypto.randomUUID() }, { generation: 2 }, { fingerprint: 'cd'.repeat(32) },
+    { state: 'running' }, { receipt_id: null }, { to_seq: null }, { to_seq: -1 },
+  ]) {
+    answer = { ...committed, ...mismatch }
+    await assert.rejects(settle, { status: 502, code: 'collaboration_invalid_receipt' })
+  }
+  answer = committed
+  assert.deepEqual(await settle(), answer)
+  answer = { ...committed, state: 'rejected', receipt_id: null, to_seq: null, rejection_code: 'edit_revoked' }
+  assert.deepEqual(await settle(), answer)
+  assert.ok(mock.calls.every(({ body }) => body.id === request.id))
+})
+
+test('the strict seed checks its update receipt, separately from a command outcome', async (t) => {
+  const update = { update_id: crypto.randomUUID(), sha256: 'ef'.repeat(32) }
+  const request = { kind: 'seed', generation: 1, update }
+  const ack = { ...update, generation: 1, persisted: true, seq: 1 }
+  const mock = await startMockBackend({
+    'commands/settle': (_, n) => ({ body: n === 1 ? { ...ack, generation: 2 } : ack }),
+  })
+  t.after(() => mock.close())
+  const settle = () => backend.settleCommand(request, mock.backendOptions)
+  await assert.rejects(settle, { status: 502, code: 'collaboration_invalid_receipt' })
+  assert.deepEqual(await settle(), ack)
 })

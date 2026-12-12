@@ -250,7 +250,8 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
 
   function onAck(message: Record<string, unknown>): void {
     // An ack of another generation is not ours; one for an id already removed is a duplicate.
-    if (typeof message.g === 'number' && message.g !== options.generation) {
+    if (message.g !== options.generation || typeof message.seq !== 'number'
+      || !Number.isSafeInteger(message.seq) || message.seq < 1) {
       return
     }
     const index = queue.findIndex((entry) => entry.id === message.id)
@@ -258,11 +259,13 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
       return
     }
     const target = queue[index]
+    // Standard Hubs can omit the digest. A supplied one must identify these exact bytes.
+    if ((profile === 'strict' || message.h !== undefined) && message.h !== target.hash) return
     lastReceipt = Object.freeze({
       id: target.id,
-      seq: typeof message.seq === 'number' ? message.seq : 0,
-      generation: typeof message.g === 'number' ? message.g : options.generation,
-      sha256: typeof message.h === 'string' ? message.h : target.hash,
+      seq: message.seq,
+      generation: options.generation,
+      sha256: target.hash,
     })
     bytes -= target.size
     queue.splice(index, 1)
