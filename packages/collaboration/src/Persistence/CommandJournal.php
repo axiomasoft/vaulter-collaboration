@@ -85,6 +85,8 @@ final readonly class CommandJournal
 
                 return $this->replay($existing);
             }
+            // Already registered commands remain readable during a managed disable.
+            $this->draining->assertAccepting();
             if (!$writable) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
@@ -137,7 +139,10 @@ final readonly class CommandJournal
                 'finalized_at' => $this->tables->timestamp($now),
             ]));
 
-            return $this->result($this->row($id));
+            $result = $this->result($this->row($id));
+            $this->draining->assertAccepting();
+
+            return $result;
         });
     }
 

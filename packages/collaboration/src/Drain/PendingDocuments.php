@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Collaboration\Drain;
 
 use Packman\Attributes\Internal;
+use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\State\CollaborativeState;
 use Vaulter\Documents\State\PendingMarker;
@@ -20,7 +21,22 @@ final readonly class PendingDocuments
 {
     private const int PAGE = 100;
 
-    public function __construct(private VaulterDatabase $database, private CollaborativeState $state) {}
+    public function __construct(
+        private VaulterDatabase $database,
+        private CollaborativeState $state,
+        private DatabaseOptions $tables,
+    ) {}
+
+    /** A registered intent can predate any log entry. The table can already be gone during rollback. */
+    public function runningCommands(): int
+    {
+        $table = $this->tables->table('collaboration_commands');
+        $connection = $this->database->connection();
+
+        return $connection->getSchemaBuilder()->hasTable($table)
+            ? $connection->table($table)->useWritePdo()->where('state', 'running')->count()
+            : 0;
+    }
 
     /** @return list<PendingMarker> in document id order */
     public function all(): array

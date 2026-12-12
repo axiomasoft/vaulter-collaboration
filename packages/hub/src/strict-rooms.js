@@ -172,8 +172,7 @@ export function createStrictRooms({
   async function open(loaded, doc, { onFailure, traceparent = null, startedAtNs = null }) {
     if (!enabled) throw refusal('strict_hub_required')
     const key = keyOf(loaded.document_id, loaded.generation)
-    // A second acquisition by this worker could reuse the same owner/fence and
-    // release the live lease when its redundant document unloads.
+    // Avoid waiting for our own lease when a duplicate open races the live document.
     if (opening.has(key) || live.has(key)) throw refusal('owner_busy')
     opening.add(key)
     let initialStartedNs = typeof startedAtNs === 'bigint' ? startedAtNs : null
