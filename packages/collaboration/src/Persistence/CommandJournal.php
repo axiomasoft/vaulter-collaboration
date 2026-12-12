@@ -406,12 +406,17 @@ final readonly class CommandJournal
             $scope = $this->storedScope($row);
             if ($row->state !== 'running') {
                 $this->authorize($scope);
-
-                return $this->replay($row);
             }
-            $this->rooms->assertGeneration($doc, $generation);
+            // Restore records a refusal for a command still being prepared. Its original delivery
+            // can read that refusal, but a commit requires the document to remain in this generation.
+            if ($row->state !== 'rejected') {
+                $this->rooms->assertGeneration($doc, $generation);
+            }
             if (LogTables::int($row->generation) !== $generation) {
                 throw new RoomWriteConflict('generation_changed');
+            }
+            if ($row->state !== 'running') {
+                return $this->replay($row);
             }
             $this->rooms->assertOwner($doc, $owner, $fence);
             if ($head?->headSeq !== $base || $base < LogTables::int($row->read_position)) {

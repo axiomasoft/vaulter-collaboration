@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
 use Vaulter\Collaboration\Persistence\CommandActor;
 use Vaulter\Collaboration\Persistence\CommandJournal;
+use Vaulter\Collaboration\Persistence\LogTables;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\Persistence\UpdateLog;
@@ -66,6 +68,60 @@ it('retains a running intent on stale base and atomically commits bytes and one 
         ->and($journal->evidence($scope, $accepted['receipt_id'])['evidence'])->toBe($evidence)
         ->and($log->snapshot($node->getKey(), 0)->tail[2]['sha256'])->toBe($prepared->sha256())
         ->and(DB::table($tables->table('outbox'))->count())->toBe($outbox + 1);
+});
+
+it('replays the exact committed command only for its generation and before the exclusive deadline', function (): void {
+    Hub::configure();
+    $node = Hub::document();
+    $db = app(VaulterDatabase::class);
+    $owner = (string) Str::uuid();
+    $db->transaction(function () use ($node, $owner): void {
+        Hub::aggregate($node)->forceFill(['write_mode' => 'journal'])->save();
+        $doc = app(CollaborativeState::class)->lock($node->getKey());
+        $rooms = app(RoomOwnership::class);
+        $rooms->selectProfile($doc, strict: true);
+        $rooms->acquire($doc, $owner);
+    });
+    $scope = new CommandActor(Actor::user(AccessTestHelpers::user())->ref(), null, 'test', 'writer', (string) $node->drive_id, (string) $node->getKey());
+    $journal = app(CommandJournal::class);
+    $tables = app(LogTables::class);
+    $proposal = (string) Str::uuid();
+    $register = fn () => $journal->register($scope, 'lost', $proposal, hash('sha256', 'intent'), 0, 1, 0, ['atomic_effects' => []]);
+    $running = $register();
+    $update = new UpdateEnvelope(0, (string) Str::uuid(), 'paragraph', hash('sha256', 'paragraph'), 'server', Hub::aggregate($node)->state_version);
+    $settle = fn (int $generation = 0) => $journal->settle($running['id'], $owner, 1, $generation, 0, $running['fingerprint'], [$update], ['blocks' => []]);
+    $accepted = $settle();
+    expect($accepted)->toMatchArray(['state' => 'committed', 'generation' => 0, 'to_seq' => 1])
+        ->and($accepted['receipt_id'])->toBeString()
+        ->and(fn () => $settle(1))->toThrow(CollaborationEpochMismatchException::class);
+
+    $commands = $tables->table('collaboration_commands')->where('id', $running['id']);
+    $deadline = LogTables::time($commands->value('replay_until'), 'UTC');
+    $registered = LogTables::time($commands->value('registered_at'), 'UTC');
+    expect($deadline->equalTo($registered->copy()->addDay()))->toBeTrue();
+    $this->travelTo($deadline->copy()->subMicrosecond());
+    expect($register())->toBe($accepted)
+        ->and($settle())->toBe($accepted);
+
+    // PostgreSQL uses clock_timestamp() even when PHP time is frozen. Move the row's deadline
+    // to the current database instant. SQLite and MySQL check equality and +1 microsecond exactly.
+    if ($db->driver() === 'pgsql') {
+        $commands->update(['replay_until' => $tables->timestamp($tables->leaseClock())]);
+    }
+    foreach ([$deadline, $deadline->copy()->addMicrosecond()] as $at) {
+        $this->travelTo($at);
+        expect($register)->toThrow(RoomWriteConflict::class, 'key_expired')
+            ->and($settle)->toThrow(RoomWriteConflict::class, 'key_expired')
+            ->and($journal->status($scope, 'lost'))->toBe($accepted);
+    }
+    // A later restore fences both the original delivery and one relabelled with the new generation.
+    $db->write(fn () => Hub::aggregate($node)->forceFill(['collab_epoch' => 1])->save());
+    expect(fn () => $settle(0))->toThrow(CollaborationEpochMismatchException::class)
+        ->and(fn () => $settle(1))->toThrow(RoomWriteConflict::class, 'generation_changed')
+        ->and($journal->status($scope, 'lost'))->toBe($accepted);
+    expect($tables->table('collaboration_commands')->count())->toBe(1)
+        ->and($tables->table('collaboration_receipts')->count())->toBe(1)
+        ->and($tables->table('collaboration_updates')->pluck('update_id')->all())->toBe([$update->updateId]);
 });
 
 it('terminally rejects an intent after Edit is revoked and refuses replay after View is revoked', function (): void {
@@ -231,6 +287,12 @@ it('discovers the current generation behind a full batch of abandoned generation
     for ($generation = 0; $generation < 16; $generation++) {
         expect($journal->status($scope, 'cmd-'.$generation))->toMatchArray(['state' => 'rejected', 'rejection_code' => 'generation_changed']);
     }
+
+    // A prepared command overtaken by a restore still gets its recorded refusal.
+    $rejected = $journal->status($scope, 'cmd-0');
+    $late = fn (int $generation) => $journal->settle($rejected['id'], (string) Str::uuid(), 1, $generation, 0, $rejected['fingerprint'], [], []);
+    expect($late(0))->toBe($rejected)
+        ->and(fn () => $late(16))->toThrow(RoomWriteConflict::class, 'generation_changed');
 });
 
 it('captures per-command traceparent independently and preserves idempotent fingerprint', function (): void {
