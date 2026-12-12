@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
 use Vaulter\Collaboration\Persistence\CommandActor;
+use Vaulter\Collaboration\Persistence\CommandCandidates;
 use Vaulter\Collaboration\Persistence\CommandJournal;
 use Vaulter\Collaboration\Persistence\LogTables;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
@@ -45,7 +46,12 @@ it('retains a running intent on stale base and atomically commits bytes and one 
     $digest = hash('sha256', 'proposal');
     $register = fn () => $journal->register($scope, 'cmd-1', $proposal, $digest, 0, 1, 1, ['atomic_effects' => []]);
     $running = $register();
-    expect($register())->toBe($running);
+    $commands = app(LogTables::class)->table('collaboration_commands')->where('id', $running['id']);
+    $expiry = (clone $commands)->value('replay_until');
+    // Both workers can read the same command before the first settlement wins the document lock.
+    $next = fn () => $db->transaction(fn () => $journal->next(app(CollaborativeState::class)->lock($node->getKey())));
+    expect($next()['id'])->toBe($running['id'])->and($next()['id'])->toBe($running['id'])
+        ->and($register())->toBe($running);
     $log->appendFenced($node->getKey(), $update('human'), $owner, 1, 1, static fn (): null => null);
 
     $prepared = $update('agent');
@@ -65,6 +71,7 @@ it('retains a running intent on stale base and atomically commits bytes and one 
     expect($accepted)->toMatchArray(['state' => 'committed', 'base_seq' => 2, 'from_seq' => 3, 'to_seq' => 3])
         ->and($settle(2, 9))->toBe($accepted)
         ->and($register())->toBe($accepted)
+        ->and((clone $commands)->value('replay_until'))->toBe($expiry)
         ->and($journal->evidence($scope, $accepted['receipt_id'])['evidence'])->toBe($evidence)
         ->and($log->snapshot($node->getKey(), 0)->tail[2]['sha256'])->toBe($prepared->sha256())
         ->and(DB::table($tables->table('outbox'))->count())->toBe($outbox + 1);
@@ -280,10 +287,23 @@ it('discovers the current generation behind a full batch of abandoned generation
         $journal->register($scope, 'cmd-'.$generation, (string) Str::uuid(), hash('sha256', 'intent'), $generation, 1, 0, ['atomic_effects' => []]);
     }
 
+    $reader = app(CommandCandidates::class);
+    $commands = app(LogTables::class)->table('collaboration_commands');
+    $baseline = (clone $commands)->where('state', 'running')
+        ->selectRaw('document_id, generation, min(registered_at) as first_registered')
+        ->groupBy('document_id', 'generation')->orderBy('first_registered')->orderBy('document_id')->orderBy('generation')
+        ->limit(16)->get()->map(static fn (object $row): array => [
+            'document' => (string) $row->document_id, 'generation' => (int) $row->generation,
+        ])->all();
+    $expiry = (clone $commands)->orderBy('id')->pluck('replay_until')->all();
+    expect($reader->page([], 16))->toEqual($baseline)
+        ->and($reader->page($baseline, 16))->toHaveCount(1)
+        ->and((clone $commands)->where('state', 'running')->count())->toBe(17);
     $target = ['document' => (string) $document->getKey(), 'generation' => 16];
     expect($journal->targets())->toBe([$target])
         ->and($journal->targets())->toBe([$target])
-        ->and($journal->status($scope, 'cmd-16'))->toMatchArray(['state' => 'running']);
+        ->and($journal->status($scope, 'cmd-16'))->toMatchArray(['state' => 'running'])
+        ->and((clone $commands)->orderBy('id')->pluck('replay_until')->all())->toBe($expiry);
     for ($generation = 0; $generation < 16; $generation++) {
         expect($journal->status($scope, 'cmd-'.$generation))->toMatchArray(['state' => 'rejected', 'rejection_code' => 'generation_changed']);
     }

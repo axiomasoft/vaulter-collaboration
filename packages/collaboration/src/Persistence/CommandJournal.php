@@ -39,6 +39,8 @@ final readonly class CommandJournal
 {
     private const int TARGET_LIMIT = 16;
 
+    private CommandCandidates $candidates;
+
     #[Internal]
     public function __construct(
         private VaulterDatabase $db,
@@ -53,7 +55,9 @@ final readonly class CommandJournal
         private CollaborationOptions $options,
         private HubEvidenceReader $verifier,
         private ?TraceRecorder $tracer = null,
-    ) {}
+    ) {
+        $this->candidates = new CommandCandidates($tables);
+    }
 
     /**
      * When requested by the Office owner, keep stale approvals as terminal outcomes for status and replay.
@@ -316,23 +320,14 @@ final readonly class CommandJournal
         $targets = [];
         do {
             $remaining = self::TARGET_LIMIT - count($targets);
-            $query = $this->table()->useWritePdo()->where('state', 'running')->whereNotNull('document_id');
-            foreach ($targets as $target) {
-                $query->whereNot(static fn (Builder $query): Builder => $query
-                    ->where('document_id', Identity::key($target['document']))->where('generation', $target['generation']));
-            }
-            $page = $query->selectRaw('document_id, generation, min(registered_at) as first_registered')
-                ->groupBy('document_id', 'generation')->orderBy('first_registered')->orderBy('document_id')->orderBy('generation')
-                ->limit($remaining)->get();
-            foreach ($page as $row) {
-                $document = Identity::stringify($row->document_id);
-                $generation = LogTables::int($row->generation);
-                if ($this->availableTarget($document, $generation)) {
-                    $targets[] = ['document' => $document, 'generation' => $generation];
+            $page = $this->candidates->page($targets, $remaining);
+            foreach ($page as $candidate) {
+                if ($this->availableTarget($candidate['document'], $candidate['generation'])) {
+                    $targets[] = $candidate;
                 }
             }
             // Rejected groups leave the pending set, so another page can fill any slots they occupied.
-        } while (count($targets) < self::TARGET_LIMIT && $page->count() === $remaining);
+        } while (count($targets) < self::TARGET_LIMIT && count($page) === $remaining);
 
         return $targets;
     }
@@ -368,9 +363,7 @@ final readonly class CommandJournal
     #[Internal]
     public function next(LockedDocumentState $doc): ?array
     {
-        $row = $this->table()->where('document_id', Identity::key($doc->documentId))
-            ->where('generation', $doc->generation)->where('state', 'running')
-            ->orderBy('registered_at')->orderBy('id')->first();
+        $row = $this->candidates->first($doc);
 
         if ($row === null) {
             return null;
