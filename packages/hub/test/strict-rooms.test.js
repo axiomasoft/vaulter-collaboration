@@ -21,7 +21,7 @@ function journal() {
 const busy = () => Object.assign(new Error('owner_busy'), { code: 'owner_busy' })
 
 /** A strict-rooms worker over a fake backend; `acquire` decides each acquireOwnership answer. */
-function worker(t, { acquire, enabled = true, docs = [] }) {
+function worker(t, { acquire, enabled = true, docs = [], release = null }) {
   const acquires = []
   const renewals = []
   const warnings = []
@@ -34,7 +34,7 @@ function worker(t, { acquire, enabled = true, docs = [] }) {
         acquires.push(request)
         return acquire(request, acquires.length)
       },
-      renewOwnership: async (request) => { renewals.push(request) },
+      renewOwnership: async (request) => { renewals.push(request); if (request.release) await release?.(request) },
       nextCommand: async (request) => request.document_id ? { command: null } : { targets: [] },
     },
   })
@@ -162,4 +162,31 @@ test('ten unload cycles restore queue and transaction listeners before a fresh a
   await rooms.stop()
   assert.deepEqual(rooms.lifecycle(), stopped)
   assert.equal(rooms.queueDepth(), 0)
+})
+
+test('a late release cannot reuse the successor identity on the same worker', async (t) => {
+  const delayed = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let owner = null
+  const { open, rooms, renewals, acquires } = worker(t, {
+    acquire(request) {
+      if (request.include_log && request.owner_fence === undefined) owner = request.owner_id
+      return lease(request)
+    },
+    async release(request) {
+      entered.resolve()
+      await delayed.promise
+      if (request.owner_id === owner) owner = null
+    },
+  })
+  const first = await open()
+  const closing = rooms.close(first)
+  await entered.promise
+  await rooms.close(first)
+  const next = await open()
+  delayed.resolve()
+  await closing
+  assert.notEqual(renewals[0].owner_id, acquires.at(-1).owner_id)
+  assert.equal(owner, acquires.at(-1).owner_id)
+  await next.poll()
 })

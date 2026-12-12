@@ -25,7 +25,6 @@ export function createStrictRooms({
   onCasAttempt = () => {},
   onBaseMovedRetry = () => {},
 }) {
-  const owner = crypto.randomUUID()
   const live = new Map()
   const activeSequencers = new Set()
   const opening = new Set()
@@ -36,6 +35,9 @@ export function createStrictRooms({
   let running = false
 
   async function session({ documentId, generation, doc, onFailure = () => {}, traceparent = null, startedAtNs = null }) {
+    // Release can finish after a replacement starts opening on this same worker.
+    // A session-specific owner forces a new fence even after a release timeout.
+    const owner = crypto.randomUUID()
     const address = { document_id: documentId, generation, owner_id: owner }
     let credentials = null
     let type = 'vaulter/rich-text'
