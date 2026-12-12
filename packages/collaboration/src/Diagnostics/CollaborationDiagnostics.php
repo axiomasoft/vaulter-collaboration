@@ -65,7 +65,8 @@ final readonly class CollaborationDiagnostics
 
         return $this->database->transaction(function () use ($actor, $nodeId): ?RoomDiagnostics {
             $locked = $this->lockSafe($nodeId);
-            if ($locked === null || (!$actor->isSystem() && $locked->trashed)) {
+            if ($locked === null || (!$actor->isSystem() && ($locked->trashed
+                || !$this->access->canViewDocumentNode($actor->authorizable() ?? throw MissingActorException::required(), $nodeId)))) {
                 return null;
             }
 
@@ -93,6 +94,8 @@ final readonly class CollaborationDiagnostics
                 pending: $locked->pending !== null,
                 markedThroughSequence: $locked->pending?->throughSeq,
                 draining: $this->isDraining(),
+                driveId: $locked->driveId,
+                tenantId: $locked->tenantId,
             );
         });
     }
@@ -197,6 +200,12 @@ final readonly class CollaborationDiagnostics
      */
     public function flushDocument(Actor $actor, int|string $nodeId, ?int $deadlineSeconds = null): FlushCheckpointResult
     {
+        return $this->flushGeneration($actor, $nodeId, null, $deadlineSeconds);
+    }
+
+    #[Internal]
+    public function flushGeneration(Actor $actor, int|string $nodeId, ?int $generation, ?int $deadlineSeconds): FlushCheckpointResult
+    {
         if ($this->database->connection()->transactionLevel() > 0) {
             throw new LogicException('[Vaulter] CollaborationDiagnostics::flushDocument() cannot run inside a database transaction.');
         }
@@ -221,6 +230,13 @@ final readonly class CollaborationDiagnostics
             if (!($abilities->flags[Ability::Edit->value] ?? false)) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
+        }
+
+        if ($generation !== null && $locked->generation !== $generation) {
+            return new FlushCheckpointResult(
+                $locked->nodeId, false, false, false, $locked->generation,
+                $locked->stateVersion, null, $deadline, 'generation_changed',
+            );
         }
 
         $marker = $locked->pending;

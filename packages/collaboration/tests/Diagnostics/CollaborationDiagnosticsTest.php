@@ -3,7 +3,9 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Sleep;
+use Vaulter\Collaboration\Diagnostics\CheckpointMonitor;
 use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
+use Vaulter\Collaboration\Drain\DrainWaiter;
 use Vaulter\Collaboration\Revocation\ControlTransport;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
 use Vaulter\Collaboration\Tests\Support\Compaction;
@@ -106,4 +108,61 @@ it('exposes vaulter:collaboration:status and vaulter:collaboration:checkpoint ar
 
     $this->artisan('vaulter:collaboration:checkpoint', ['node' => (string) $this->node->getKey(), '--deadline' => '1'])
         ->assertExitCode(1);
+});
+
+it('continues a scoped checkpoint ticket after shift change without exposing payload or session fields', function (): void {
+    FakeHub::install(online: false);
+    $operator = Actor::user(AccessTestHelpers::user(1));
+    $next = Actor::user(AccessTestHelpers::user(2));
+    AccessTestHelpers::grant($this->node, RoleRegistry::WRITER, subjectId: 2);
+    $hidden = Hub::document(level: RoleRegistry::WRITER, actorId: 3);
+    $monitor = app(CheckpointMonitor::class);
+    $node = (string) $this->node->getKey();
+    expect($monitor->cards($operator, [$node])[0]['state'])->toBe('idle');
+    Compaction::append($this->node, 'secret pending text');
+    $ticket = $monitor->request($operator, $node);
+    $this->travel(180)->seconds();
+    $cards = $monitor->cards($next, [$node, $hidden->getKey()]);
+    expect($cards)->toHaveCount(1)
+        ->and($cards[0])->toMatchArray(['state' => 'stalled', 'request_id' => $ticket['request_id'], 'requested_sequence' => 1])
+        ->and(json_encode($cards))->not->toContain('secret pending text', 'token', 'lease_owner', 'session');
+    $waiting = $monitor->request($next, $node, $ticket['request_id']);
+    expect($waiting['operator_id'])->toBe('2')
+        ->and($waiting['waiting_seconds'])->toBeGreaterThanOrEqual(180);
+    FakeHub::$online = true;
+    $done = $monitor->request($next, $node, $ticket['request_id']);
+    expect($done)->toMatchArray(['state' => 'covered', 'request_id' => $ticket['request_id'], 'checkpoint_sequence' => 1])
+        ->and($monitor->request($next, $node, $ticket['request_id']))->toBe($done)
+        ->and(FakeHub::$published)->toHaveCount(1);
+    expect(fn () => $monitor->request($next, $node, 'missing'))->toThrow(LogicException::class);
+});
+
+it('does not return a replacement ticket to the previous operator during a drain', function (): void {
+    FakeHub::install();
+    $operator = Actor::user(AccessTestHelpers::user(1));
+    $next = Actor::user(AccessTestHelpers::user(2));
+    AccessTestHelpers::grant($this->node, RoleRegistry::WRITER, subjectId: 2);
+    $node = (string) $this->node->getKey();
+    Compaction::append($this->node, 'first');
+    $replacement = null;
+    // request() below drains again and re-enters this waiter; the flag ends that nested wait.
+    $reentered = false;
+    $waiter = Mockery::mock(DrainWaiter::class);
+    $waiter->shouldReceive('wait')->twice()->andReturnUsing(function () use ($next, $node, &$replacement, &$reentered): bool {
+        if ($reentered) {
+            return false;
+        }
+        $reentered = true;
+        FakeHub::compact();
+        Compaction::append($this->node, 'later');
+        $replacement = app(CheckpointMonitor::class)->request($next, $node);
+
+        return true;
+    });
+    app()->instance(DrainWaiter::class, $waiter);
+    $monitor = app(CheckpointMonitor::class);
+    expect(fn () => $monitor->request($operator, $node, 'unknown'))->toThrow(LogicException::class, 'Unknown checkpoint request');
+    expect(fn () => $monitor->request($operator, $node))->toThrow(LogicException::class, 'Unknown checkpoint request');
+    expect($replacement)->toMatchArray(['requested_sequence' => 2, 'operator_id' => '2'])
+        ->and($monitor->cards($next, [$node])[0]['request_id'])->toBe($replacement['request_id']);
 });

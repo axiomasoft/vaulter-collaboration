@@ -64,6 +64,8 @@ final readonly class PermissionVersions
         $subjectKey = $subject instanceof ActorRef ? self::subjectKey($subject->type, $subject->id) : null;
         $keys = array_values(array_unique(array_filter([$drive, $node, $subjectKey, self::GLOBAL], static fn (?string $key): bool => $key !== null)));
         $rows = $this->database->connection()->table($this->tables->table(self::TABLE))
+            // A role change committed on the primary must also fence the next admission or renewal.
+            ->useWritePdo()
             ->whereIn('scope_key', $keys)
             ->pluck('version', 'scope_key');
 
@@ -78,7 +80,7 @@ final readonly class PermissionVersions
     /** The current version of one scope key. */
     public function of(string $scopeKey): int
     {
-        return self::counter($this->database->connection()->table($this->tables->table(self::TABLE))->where('scope_key', $scopeKey)->value('version'));
+        return self::counter($this->database->connection()->table($this->tables->table(self::TABLE))->useWritePdo()->where('scope_key', $scopeKey)->value('version'));
     }
 
     /** A stored counter (an integer, or its string on drivers that return one); a missing row is 0. */

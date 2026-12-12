@@ -272,7 +272,10 @@ test('strict envelopes forward traceparent to hub/append and commands/settle and
       }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     if (url.endsWith('/collaboration/hub/commands/settle')) {
-      return new Response(JSON.stringify({ state: 'committed', to_seq: 2 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return new Response(JSON.stringify({
+        id: body.id, generation: body.generation, fingerprint: body.fingerprint,
+        state: 'committed', to_seq: 2, receipt_id: crypto.randomUUID(),
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     return new Response('{}', { status: 200 })
   }

@@ -27,7 +27,7 @@ Clients never connect to the Hub with raw session cookies or long-lived API toke
 
 Whenever a document undergoes an out-of-band state replacement (such as restoring a historical revision or importing a file), Laravel increments the room `epoch` and issues a new `owner_fence`.
 - **WebSocket close `4409` (`epoch_changed`):** When Laravel rejects operations from a stale generation, the Hub closes its room. The Vue composable freezes the unacknowledged envelopes in its `draft`, destroys the old `Y.Doc`, and opens the next session on a fresh document.
-- **WebSocket Close Code `4412` (`strict_precondition_failed`):** Signals a strict-profile precondition failure (e.g. fencing token mismatch or rejected write in strict mode).
+- **WebSocket close `4412` (`handoff`)** starts a retry during an ownership transfer. A protocol incompatibility stops the session and exposes [recovery instructions](../../packages/collaboration/docs/guides/collaboration.md#incompatible-sessions-and-recovery).
 
 ## 4. Compaction Lease
 

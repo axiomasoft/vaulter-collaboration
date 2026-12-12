@@ -8,7 +8,7 @@ import { config as defaultConfig } from './config.js'
 import { createLedger } from './ledger.js'
 import { createLimits, envelopeIdOf, isWriteMessage, LIMIT, readMessageHeader, readVarUint } from './limits.js'
 import { retryPolicy } from './retry.js'
-import { closeConnection, DOCUMENT_GONE, EPOCH_CHANGED, FORBIDDEN, HANDOFF, TOKEN_EXPIRED, TOO_MANY_ROOMS } from './rooms.js'
+import { closeConnection, DOCUMENT_GONE, EDIT_REVOKED, EPOCH_CHANGED, FORBIDDEN, HANDOFF, TOKEN_EXPIRED, TOO_MANY_ROOMS } from './rooms.js'
 import { checkReviewMarks, extensionsFor, FIELD, lostAttributes } from './schema.js'
 import { createStrictRooms } from './strict-rooms.js'
 import { activeTraceparent, initHubTracing, normalizeTraceparent, withoutTraceContext, withTraceparent } from './backend.js'
@@ -176,6 +176,12 @@ export function applyCheckpoint(document, bytes, format, origin) {
 }
 
 export function replayLog(document, { checkpoint = null, state_format, tail = [] } = {}, origin = LOAD_ORIGIN) {
+  const ordered = [...(tail ?? [])].sort((left, right) => left.seq - right.seq)
+  return replayOrderedLog(document, checkpoint, state_format, ordered, origin)
+}
+
+/** The lease path already checked sequence order. Decode each payload once for both hash and apply. */
+export function replayOrderedLog(document, checkpoint, state_format, tail, origin, strict = false) {
   let applied = false
 
   if (typeof checkpoint === 'string' && checkpoint !== '') {
@@ -183,8 +189,10 @@ export function replayLog(document, { checkpoint = null, state_format, tail = []
     applied = true
   }
 
-  for (const record of [...(tail ?? [])].sort((left, right) => left.seq - right.seq)) {
-    Y.applyUpdate(document, Buffer.from(record.payload, 'base64'), origin)
+  for (const record of tail) {
+    const bytes = Buffer.from(record.payload, 'base64')
+    if (strict && sha256Hex(bytes) !== record.sha256) throw new Error('The committed update does not match its journal hash')
+    Y.applyUpdate(document, bytes, origin)
     applied = true
   }
 
@@ -511,8 +519,8 @@ export function createPersistence({
     append: (entry, { token, timeoutMs }) => {
       const traceparent = entry.traceparent === undefined ? activeTraceparent() : normalizeTraceparent(entry.traceparent)
       const opts = { ...backendOptions, timeoutMs, traceparent }
-      const sendAppend = () => backend.append({
-        token,
+      const submit = (credential) => backend.append({
+        token: credential,
         room: entry.documentName,
         generation: entry.generation,
         updateId: entry.updateId,
@@ -521,6 +529,15 @@ export function createPersistence({
         origin: entry.origin,
         seedStateVersion: entry.seedStateVersion,
       }, opts)
+
+      const sendAppend = async () => {
+        const result = await submit(token)
+        // A server-side change may have used a now-invisible writer. Only server
+        // changes can switch credentials, and only to a currently connected writer.
+        if (result.status !== 404 || entry.origin !== 'server') return result
+        const current = writerToken(entry.documentName, token)
+        return current ? submit(current) : result
+      }
 
       return traceparent ? withTraceparent(traceparent, sendAppend) : withoutTraceContext(sendAppend)
     },
@@ -553,8 +570,19 @@ export function createPersistence({
         diverged(entry, failure)
       },
       epochMismatch: (documentName) => fence(documentName, EPOCH_CHANGED),
-      documentGone: (documentName) => fence(documentName, DOCUMENT_GONE),
-      forbidden: (entry) => entry.connections.forEach((connection) => closeConnection(connection, FORBIDDEN)),
+      documentGone: (documentName, entry) => {
+        // A 404 applies to the author of the refused attempt. Other readers must
+        // refresh their own grant before discarding any local branches.
+        if (rooms.get(documentName)?.generation !== entry.generation) return
+        fenced.set(documentName, EPOCH_CHANGED)
+        for (const connection of allConnections(documentName)) {
+          const denied = entry.origin === 'client' && entry.connections.has(connection)
+            && entry.token === contextOf(connection)?.token
+          closeConnection(connection, denied ? DOCUMENT_GONE : EPOCH_CHANGED)
+        }
+        closeDirectConnections(documentName)
+      },
+      forbidden: (entry) => entry.connections.forEach((connection) => closeConnection(connection, EDIT_REVOKED)),
       unauthorized: (entry) => entry.connections.forEach((connection) => closeConnection(connection, TOKEN_EXPIRED)),
       protocolMismatch: () => reportProtocolMismatch(),
       changed: () => evaluateWrites(),
@@ -671,11 +699,11 @@ export function createPersistence({
   }
 
   /** A connected writer's token for a server change; re-read on every cycle, so it is a current one. */
-  function writerToken(documentName) {
+  function writerToken(documentName, excluded = null) {
     if (typeof serverToken === 'function') {
       const token = serverToken(documentName)
 
-      if (token) {
+      if (token && token !== excluded) {
         return token
       }
     }
@@ -683,7 +711,7 @@ export function createPersistence({
     const now = clock() / 1000
 
     for (const { context } of writers.get(documentName)?.values() ?? []) {
-      if (context?.token && (typeof context.exp !== 'number' || context.exp > now)) {
+      if (context?.token && context.token !== excluded && (typeof context.exp !== 'number' || context.exp > now)) {
         return context.token
       }
     }
@@ -1210,16 +1238,22 @@ export function createPersistence({
         const ack = await (traceparent
           ? withTraceparent(traceparent, submit, 'hub.strict.update', { 'vaulter.collab.update_id': id })
           : withoutTraceContext(submit))
+        if (rooms.get(documentName) !== room) return
         send(connection, { t: 'ack', id, g: ack.generation, seq: ack.seq, h: ack.sha256 })
       } catch (failure) {
+        // A delayed rejection belongs to the old room instance only.
+        if (rooms.get(documentName) !== room) return
         const code = failure?.code ?? 'backend_unavailable'
         if (code === backendModule.EPOCH_MISMATCH) {
           fence(documentName, EPOCH_CHANGED)
         } else if (['stale_owner', 'owner_busy'].includes(code)) {
           fence(documentName, HANDOFF)
           void strictRooms.close(room.strict)
+        } else if (failure?.status === 404) {
+          // A disappearing View grant is indistinguishable from a missing document.
+          closeConnection(connection, DOCUMENT_GONE)
         } else if (failure?.status === 401 || failure?.status === 403) {
-          closeConnection(connection, failure.status === 401 ? TOKEN_EXPIRED : FORBIDDEN)
+          closeConnection(connection, failure.status === 401 ? TOKEN_EXPIRED : EDIT_REVOKED)
         } else {
           const terminal = ['client_id_conflict', 'invalid_update', NACK.DOCUMENT_TOO_LARGE, NACK.UPDATE_TOO_LARGE, NACK.UPDATE_MISMATCH]
           reply(code, !terminal.includes(code))

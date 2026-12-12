@@ -11,6 +11,7 @@ use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
 use Vaulter\Collaboration\Exceptions\CollaborationPermissionsStaleException;
 use Vaulter\Collaboration\Exceptions\CollaborationSeedConflictException;
 use Vaulter\Collaboration\Persistence\AppendResult;
+use Vaulter\Collaboration\Persistence\LogSnapshot;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\Persistence\UpdateLog;
@@ -183,6 +184,7 @@ final readonly class CollaborationHub
         return $this->log->append($call->ref->nodeId, $update, function () use ($call, $fencedPv): void {
             // UpdateLog invokes this after T → N → D locks, inside the append transaction.
             $current = $this->open($call, $call->room);
+            $this->assertVisible($current, $call);
             if (!$current->writable) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
@@ -201,7 +203,17 @@ final readonly class CollaborationHub
     public function loadLog(HubRoom $room, CollaborationCall $call): array
     {
         $this->assertVisible($room, $call);
-        $log = $this->log->snapshot($call->ref->nodeId, $call->ref->epoch);
+        $log = $this->db->transaction(function () use ($call): LogSnapshot {
+            $locked = $this->state->lock($call->ref->nodeId);
+            // A revocation may have committed between admission and the document lock.
+            $this->assertVisible($this->open($call, $call->room), $call);
+            if ($locked->trashed) {
+                throw NodeNotFoundException::forId($call->ref->nodeId);
+            }
+            $this->ownership->assertGeneration($locked, $call->ref->epoch);
+
+            return $this->log->read($locked);
+        });
 
         // Everything below comes from the locked snapshot, not from the room open() read before the locks: a write
         // between the two would pair one moment's content with another's state version.
@@ -281,7 +293,9 @@ final readonly class CollaborationHub
     private function assertWrite(CollaborationCall $call, LockedDocumentState $locked): void
     {
         $this->ownership->assertGeneration($locked, $call->ref->epoch);
-        if (!$this->open($call, $call->room)->writable) {
+        $current = $this->open($call, $call->room);
+        $this->assertVisible($current, $call);
+        if (!$current->writable) {
             throw PermissionDeniedException::forAbility(Ability::Edit->value);
         }
     }

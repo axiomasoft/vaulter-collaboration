@@ -11,7 +11,7 @@ export interface CreateCollaborationAdapterOptions {
   providers?: Partial<Omit<CollaborationTransportOptions, 'doc'>>
   /** The update queue settings (1000 updates / 8 MiB by default). */
   envelope?: EnvelopeSettings
-  /** Opt into keeping retired-generation drafts in the browser's IndexedDB. */
+  /** Opt into keeping pending edits and retired drafts in the browser's IndexedDB. */
   draftPersistence?: UseCollaborationOptions['draftPersistence']
 }
 

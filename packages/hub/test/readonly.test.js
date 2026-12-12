@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import matrix from '../../collaboration/tests/Fixtures/office-protocol.json' with { type: 'json' }
+import { startMockBackend } from './support/mock-backend.js'
 import * as Y from 'yjs'
 import { createHooks } from '../src/index.js'
-import { NACK } from '../src/persistence.js'
+import { NACK, isWriter } from '../src/persistence.js'
 import { clientUpdate, envelope, fakeConnection, quietLog, ROOM, testConf } from './support/rooms.js'
 
 // Read-only is enforced by the hub itself (connection readOnly: Hocuspocus drops the connection's
@@ -150,3 +152,75 @@ test('a strict room writes only through a client session: without one the writer
   assert.deepEqual([twice.mode, twice.readOnly], ['ro', true], 'a repeated session parameter binds nothing')
   assert.deepEqual([bound.mode, bound.readOnly, bound.clientSession, bound.profile], ['rw', false, session, 'strict'])
 })
+
+for (const row of matrix.profiles) {
+  test(`Office handshake: ${row.name} with current and previous clients`, async (t) => {
+    const base = new Y.Doc()
+    base.getXmlFragment('default').insert(0, [new Y.XmlElement('paragraph')])
+    const checkpoint = Y.encodeStateAsUpdate(base)
+    base.destroy()
+    const journal = {
+      generation: 0, type: 'vaulter/rich-text', profile: row.profile, document_id: '42',
+      schema_version: 1, state_version: 1, content: null, checkpoint_seq: 1, head_seq: 1,
+      checkpoint: Buffer.from(checkpoint).toString('base64'), tail: [],
+    }
+    const document = new Y.Doc()
+    const appends = []
+    const hooks = createHooks({
+      conf: testConf({ strictProfile: row.hubStrict, mode: row.mode }),
+      log: quietLog,
+      backend: {
+        authenticate: async () => ({ allowed: true, mode: 'rw', userId: '2', profile: row.profile, boundClientId: 0x80000001 }),
+        load: async () => journal,
+        acquireOwnership: async request => request.include_log ? { owner_fence: 1, log: journal } : { owner_fence: 1, server_client_id: 2 },
+        renewOwnership: async () => {},
+        nextCommand: async () => ({ command: null, targets: [] }),
+        append: async request => { appends.push(request); return { ok: false } },
+      },
+    })
+    t.after(async () => {
+      await hooks.persistence.stopStrict()
+      document.destroy()
+    })
+    let loaded = false
+    for (const browser of matrix.browsers) {
+      const connectionConfig = {}
+      const ctx = await hooks.onAuthenticate({
+        token: token({ exp: Math.floor(Date.now() / 1000) + 600 }), documentName: ROOM, connectionConfig,
+        requestParameters: new URLSearchParams(browser.query),
+      })
+      const expected = browser[row.profile] === 'write'
+      assert.equal(isWriter(ctx), expected, browser.name)
+      // Strict writers may only send fenced envelopes. Hocuspocus sync never writes directly.
+      assert.equal(connectionConfig.readOnly, !expected || row.profile === 'strict', browser.name)
+      if (!loaded) {
+        await hooks.onLoadDocument({ documentName: ROOM, document, context: ctx })
+        loaded = true
+      }
+      const connection = fakeConnection(browser.name)
+      connection.context = ctx
+      await hooks.connected({ connection, documentName: ROOM, context: ctx, socketId: browser.name })
+      assert.partialDeepStrictEqual(connection.of('status').at(-1), { mode: row.mode, profile: row.profile })
+      if (!expected) {
+        const payload = JSON.stringify(envelope(clientUpdate(document, 'legacy')))
+        await hooks.onStateless({ connection, documentName: ROOM, document, payload })
+        assert.equal(connection.of('nack').at(-1).code, NACK.FORBIDDEN)
+      }
+      await hooks.persistence.ledger.flush()
+      assert.deepEqual(Y.encodeStateAsUpdate(document), checkpoint)
+      assert.equal(appends.length, 0)
+    }
+  })
+}
+
+for (const { code, http } of matrix.refusals) {
+  test(`Office handshake: forwards only the known compatibility reason ${code}`, async (t) => {
+    const mock = await startMockBackend({ authenticate: () => ({ status: 409, body: http }) })
+    t.after(() => mock.close())
+    const hooks = createHooks({ conf: testConf(), log: quietLog, backendOptions: mock.backendOptions })
+    await assert.rejects(hooks.onAuthenticate({
+      token: token({ exp: Math.floor(Date.now() / 1000) + 600 }), documentName: ROOM, requestParameters: v2,
+    }), { reason: code })
+    assert.deepEqual(mock.calls.map(c => c.endpoint), ['authenticate'])
+  })
+}

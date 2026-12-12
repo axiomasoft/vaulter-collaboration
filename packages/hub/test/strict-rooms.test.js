@@ -21,7 +21,7 @@ function journal() {
 const busy = () => Object.assign(new Error('owner_busy'), { code: 'owner_busy' })
 
 /** A strict-rooms worker over a fake backend; `acquire` decides each acquireOwnership answer. */
-function worker(t, { acquire, enabled = true }) {
+function worker(t, { acquire, enabled = true, docs = [], release = null }) {
   const acquires = []
   const renewals = []
   const warnings = []
@@ -34,11 +34,10 @@ function worker(t, { acquire, enabled = true }) {
         acquires.push(request)
         return acquire(request, acquires.length)
       },
-      renewOwnership: async (request) => { renewals.push(request) },
+      renewOwnership: async (request) => { renewals.push(request); if (request.release) await release?.(request) },
       nextCommand: async (request) => request.document_id ? { command: null } : { targets: [] },
     },
   })
-  const docs = []
   const open = (options = {}) => {
     const doc = new Y.Doc()
     docs.push(doc)
@@ -110,4 +109,84 @@ test('stop hands back the lease of every live room', async (t) => {
   rooms.start()
   await rooms.stop()
   assert.equal(renewals.filter((request) => request.release === true && request.owner_fence === 9).length, 1)
+})
+
+test('a late poll cannot fence the successor and one worker cannot duplicate its own live lease', async (t) => {
+  const started = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  let block = true
+  const { open, rooms, renewals } = worker(t, {
+    acquire(request) {
+      if (request.after_seq !== undefined && block) {
+        started.resolve()
+        return pending.promise
+      }
+      return lease(request)
+    },
+  })
+  const failures = []
+  const first = await open({ onFailure: (failure) => failures.push(failure.code) })
+  await assert.rejects(open(), { code: 'owner_busy' })
+  rooms.start()
+  const polling = rooms.wake()
+  await started.promise
+  await rooms.close(first)
+  block = false
+  const next = await open({ onFailure: (failure) => failures.push(failure.code) })
+  pending.reject(Object.assign(new Error('late'), { code: 'stale_owner' }))
+  await polling
+  await next.poll()
+  assert.deepEqual(failures, [])
+  assert.equal(renewals.filter(r => r.release).length, 1)
+  assert.equal(next.seq.appliedSeq, 5)
+})
+
+test('ten unload cycles restore queue and transaction listeners before a fresh admission', async (t) => {
+  const docs = []
+  const { open, rooms, renewals } = worker(t, { acquire: lease, docs })
+  const stopped = rooms.lifecycle()
+  rooms.start()
+  const idle = rooms.lifecycle()
+  for (let index = 0; index < 10; index++) {
+    const entry = await open()
+    await entry.poll()
+    await rooms.close(entry)
+    assert.equal(rooms.queueDepth(), 0)
+    assert.deepEqual(rooms.lifecycle(), idle)
+    assert.equal(docs[index]._observers.get('beforeTransaction')?.size ?? 0, 0)
+  }
+  assert.equal(renewals.filter(call => call.release).length, 10)
+  const next = await open()
+  assert.equal(next.seq.appliedSeq, 5)
+  assert.equal(docs[10].getXmlFragment('default').length, 1)
+  await rooms.stop()
+  assert.deepEqual(rooms.lifecycle(), stopped)
+  assert.equal(rooms.queueDepth(), 0)
+})
+
+test('a late release cannot reuse the successor identity on the same worker', async (t) => {
+  const delayed = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let owner = null
+  const { open, rooms, renewals, acquires } = worker(t, {
+    acquire(request) {
+      if (request.include_log && request.owner_fence === undefined) owner = request.owner_id
+      return lease(request)
+    },
+    async release(request) {
+      entered.resolve()
+      await delayed.promise
+      if (request.owner_id === owner) owner = null
+    },
+  })
+  const first = await open()
+  const closing = rooms.close(first)
+  await entered.promise
+  await rooms.close(first)
+  const next = await open()
+  delayed.resolve()
+  await closing
+  assert.notEqual(renewals[0].owner_id, acquires.at(-1).owner_id)
+  assert.equal(owner, acquires.at(-1).owner_id)
+  await next.poll()
 })

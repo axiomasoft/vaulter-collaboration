@@ -7,21 +7,28 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Sleep;
+use Illuminate\Support\Str;
 use Vaulter\Collaboration\Drain\DrainState;
 use Vaulter\Collaboration\Drain\PendingDocuments;
 use Vaulter\Collaboration\Drain\PendingRemovalGuard;
 use Vaulter\Collaboration\Exceptions\CollaborationDrainingException;
 use Vaulter\Collaboration\Persistence\AppendResult;
+use Vaulter\Collaboration\Persistence\CommandActor;
+use Vaulter\Collaboration\Persistence\CommandJournal;
 use Vaulter\Collaboration\Persistence\CompactionLeases;
+use Vaulter\Collaboration\RoomOwnership;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
 use Vaulter\Collaboration\Tests\Support\Compaction;
 use Vaulter\Collaboration\Tests\Support\DocumentsV1 as Docs;
 use Vaulter\Collaboration\Tests\Support\DocumentTestHelpers;
 use Vaulter\Collaboration\Tests\Support\FakeHub;
+use Vaulter\Database\VaulterDatabase;
+use Vaulter\Documents\State\CollaborativeState;
 use Vaulter\Documents\State\PendingMarker;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Models\Node;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
+use Vaulter\ValueObjects\Access\Actor;
 
 /*
  * Scenario 12, managed disable: vaulter:collaboration:drain sets the draining flag — from then on every append is
@@ -258,3 +265,29 @@ it('drains Markdown ACKed history through the hub with null and non-null initial
     $this->artisan('vaulter:collaboration:drain')->assertExitCode(0);
     expect(Compaction::marker($node))->toBe([null, null])->and(Hub::aggregate($node)->syncState?->collab_state)->toBe($checkpoint ? 'markdown-seedtail' : 'markdown-seed');
 })->with(['null checkpoint' => [false], 'non-null checkpoint' => [true]]);
+
+it('preserves a running intent without a pending marker and allows a clean retry after settlement', function (): void {
+    $id = (string) $this->first->getKey();
+    $owner = (string) Str::uuid();
+    app(VaulterDatabase::class)->transaction(function () use ($id, $owner): void {
+        Hub::aggregate($this->first)->forceFill(['write_mode' => 'journal'])->save();
+        $doc = app(CollaborativeState::class)->lock($id);
+        $rooms = app(RoomOwnership::class);
+        $rooms->selectProfile($doc, strict: true);
+        $rooms->acquire($doc, $owner);
+    });
+    $scope = new CommandActor(Actor::user(AccessTestHelpers::user(1))->ref(), null, 'test', 'writer', (string) $this->first->drive_id, $id);
+    $journal = app(CommandJournal::class);
+    $proposal = (string) Str::uuid();
+    $register = fn (string $key) => $journal->register($scope, $key, $proposal, hash('sha256', 'intent'), 0, 1, 0, ['atomic_effects' => []]);
+    $running = $register('before-drain');
+    $guard = app(PendingRemovalGuard::class);
+    expect($guard->blockers('collaboration'))->toHaveCount(1);
+    $this->artisan('vaulter:collaboration:drain')->expectsOutputToContain('commands are still running')->assertExitCode(1);
+    expect(app(DrainState::class)->since())->toBeNull();
+    $finished = $journal->settle($running['id'], $owner, 1, 0, 0, $running['fingerprint'], [], [], 'precondition_failed');
+    $this->artisan('vaulter:collaboration:drain')->assertExitCode(0);
+    expect($guard->blockers('collaboration'))->toBe([])
+        ->and($register('before-drain'))->toBe($finished)
+        ->and(fn () => $register('after-drain'))->toThrow(CollaborationDrainingException::class);
+});

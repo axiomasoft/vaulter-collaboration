@@ -40,6 +40,8 @@ final readonly class CommandJournal
 {
     private const int TARGET_LIMIT = 16;
 
+    private CommandCandidates $candidates;
+
     #[Internal]
     public function __construct(
         private VaulterDatabase $db,
@@ -54,7 +56,9 @@ final readonly class CommandJournal
         private CollaborationOptions $options,
         private HubEvidenceReader $verifier,
         private ?TraceRecorder $tracer = null,
-    ) {}
+    ) {
+        $this->candidates = new CommandCandidates($tables);
+    }
 
     /**
      * When requested by the Office owner, keep stale approvals as terminal outcomes for status and replay.
@@ -82,6 +86,8 @@ final readonly class CommandJournal
 
                 return $this->replay($existing);
             }
+            // Already registered commands remain readable during a managed disable.
+            $this->draining->assertAccepting();
             if (!$writable) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
@@ -134,7 +140,10 @@ final readonly class CommandJournal
                 'finalized_at' => $this->tables->timestamp($now),
             ]));
 
-            return $this->result($this->row($id));
+            $result = $this->result($this->row($id));
+            $this->draining->assertAccepting();
+
+            return $result;
         });
     }
 
@@ -358,23 +367,14 @@ final readonly class CommandJournal
         $targets = [];
         do {
             $remaining = self::TARGET_LIMIT - count($targets);
-            $query = $this->table()->useWritePdo()->where('state', 'running')->whereNotNull('document_id');
-            foreach ($targets as $target) {
-                $query->whereNot(static fn (Builder $query): Builder => $query
-                    ->where('document_id', Identity::key($target['document']))->where('generation', $target['generation']));
-            }
-            $page = $query->selectRaw('document_id, generation, min(registered_at) as first_registered')
-                ->groupBy('document_id', 'generation')->orderBy('first_registered')->orderBy('document_id')->orderBy('generation')
-                ->limit($remaining)->get();
-            foreach ($page as $row) {
-                $document = Identity::stringify($row->document_id);
-                $generation = LogTables::int($row->generation);
-                if ($this->availableTarget($document, $generation)) {
-                    $targets[] = ['document' => $document, 'generation' => $generation];
+            $page = $this->candidates->page($targets, $remaining);
+            foreach ($page as $candidate) {
+                if ($this->availableTarget($candidate['document'], $candidate['generation'])) {
+                    $targets[] = $candidate;
                 }
             }
             // Rejected groups leave the pending set, so another page can fill any slots they occupied.
-        } while (count($targets) < self::TARGET_LIMIT && $page->count() === $remaining);
+        } while (count($targets) < self::TARGET_LIMIT && count($page) === $remaining);
 
         return $targets;
     }
@@ -410,9 +410,7 @@ final readonly class CommandJournal
     #[Internal]
     public function next(LockedDocumentState $doc): ?array
     {
-        $row = $this->table()->where('document_id', Identity::key($doc->documentId))
-            ->where('generation', $doc->generation)->where('state', 'running')
-            ->orderBy('registered_at')->orderBy('id')->first();
+        $row = $this->candidates->first($doc);
 
         if ($row === null) {
             return null;
@@ -449,12 +447,17 @@ final readonly class CommandJournal
             $scope = $this->storedScope($row, $doc, self::json($row->intent));
             if ($row->state !== 'running') {
                 $this->authorize($scope, $doc);
-
-                return $this->replay($row);
             }
-            $this->rooms->assertGeneration($doc, $generation);
+            // Restore records a refusal for a command still being prepared. Its original delivery
+            // can read that refusal, but a commit requires the document to remain in this generation.
+            if ($row->state !== 'rejected') {
+                $this->rooms->assertGeneration($doc, $generation);
+            }
             if (LogTables::int($row->generation) !== $generation) {
                 throw new RoomWriteConflict('generation_changed');
+            }
+            if ($row->state !== 'running') {
+                return $this->replay($row);
             }
             $this->rooms->assertOwner($doc, $owner, $fence);
             if ($head?->headSeq !== $base || $base < LogTables::int($row->read_position)) {

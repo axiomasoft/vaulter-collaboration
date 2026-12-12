@@ -51,6 +51,7 @@ export type {
 } from './useCollaboration'
 
 // Session + transport
+export { CollaborationCompatibilityError } from './compatibility'
 export { fetchCollaborationSession } from './session'
 export type { CollaborationOptions, ResolvedCollaborationSession } from './session'
 export {
@@ -73,3 +74,7 @@ export type {
   CollaborationTransportOptions,
   Collaborator,
 } from './transport'
+
+export { CollaborationRecoveryPanel, type DraftRecoveryHost } from './recoveryPanel'
+export { ReviewCheckpointPanel, type ReviewCheckpoint } from './reviewCheckpoint'
+export { CheckpointStatusCard, type CheckpointCard } from './checkpointCard'

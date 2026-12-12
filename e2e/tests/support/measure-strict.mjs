@@ -13,9 +13,10 @@ const cli = fileURLToPath(new URL('../../../packages/hub/src/cli.js', import.met
 const e2e = fileURLToPath(new URL('../../', import.meta.url))
 const vite = fileURLToPath(new URL('../../node_modules/vite/bin/vite.js', import.meta.url))
 const profiles = (process.env.VAULTER_BENCH_PROFILES ?? 'standard,strict').split(',').filter(Boolean)
-const scenarios = [[51_200, 1], [51_200, 2], [512_000, 5]]
+const office = process.env.VAULTER_BENCH_OFFICE === '1'
+const scenarios = office ? [[51_200, 2], [51_200, 10], [51_200, 15]] : [[51_200, 1], [51_200, 2], [512_000, 5]]
 const limit = Number(process.env.VAULTER_BENCH_SAMPLES ?? 20)
-const longTailCount = Number(process.env.VAULTER_BENCH_LONG_TAIL ?? 200)
+const longTailCount = Number(process.env.VAULTER_BENCH_LONG_TAIL ?? (office ? 100 : 200))
 
 async function waitFor(url) {
   for (let attempt = 0; attempt < 60; attempt++) {
@@ -61,11 +62,59 @@ async function hubStats() {
   return { rooms: 1, connections: 0 }
 }
 
+async function sampleHub(pid) {
+  const response = await fetch(management + '/metrics')
+  if (!response.ok) throw new Error('Metrics unavailable')
+  const rows = (await response.text()).split('\n')
+  function read(name) {
+    const row = rows.find(line => line.startsWith(name + ' '))
+    if (!row) throw new Error('Missing metric ' + name)
+    return Number(row.split(' ')[1])
+  }
+  return {
+    rooms: read('collab_active_rooms'),
+    connections: read('collab_active_connections'),
+    queue: read('collab_pending_updates') + read('collab_sequencer_queue_depth'),
+    rssBytes: await readRssBytes(pid),
+  }
+}
+
+async function settledHub(pid) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    const current = await sampleHub(pid)
+    if (current.rooms === 0 && current.connections === 0 && current.queue === 0) return current
+    await delay(100)
+  }
+  throw new Error('Closed room still retains work')
+}
+
+async function journal(node) {
+  const response = await fetch(backend + '/e2e/document/' + node + '/journal')
+  if (!response.ok) throw new Error('Journal unavailable')
+  return response.json()
+}
+
+async function observeCheckpoint(node, profile, samples) {
+  const response = await fetch(backend + '/e2e/document/' + node + '/drain', { method: 'POST' })
+  if (!response.ok && response.status !== 409) throw new Error('Drain failed')
+  for (let index = 0; index < 300; index++) {
+    const row = await journal(node)
+    if (row.profile !== profile) throw new Error('Fixture and hub profiles differ')
+    if (samples.every(item => Number(row.checkpoint_seq) >= item.seq)) {
+      const now = performance.now()
+      return samples.map(item => now - item.start)
+    }
+    await delay(50)
+  }
+  throw new Error('Checkpoint did not cover every ACK')
+}
+
 async function measure(browser, hubPid, profile, padding, authors, agent, warmth = 'warm', tailMode = 'short') {
   await fetch(`${backend}/e2e/sql-stats?reset=1`).catch(() => null)
-  const response = await fetch(backend + `/e2e/setup?scenario=A42&padding=${padding}`)
+  const response = await fetch(backend + `/e2e/setup?scenario=A42&padding=${padding}&authors=${authors}`)
   if (!response.ok) throw new Error(`Fixture failed with HTTP ${response.status}`)
   const node = (await response.json()).node_id
+  const lifecycle = office ? { before: await settledHub(hubPid) } : null
   let bank = 'Банк А'
   let tailLength = 0
   if (tailMode === 'long_tail') {
@@ -86,8 +135,11 @@ async function measure(browser, hubPid, profile, padding, authors, agent, warmth
       seeder.destroy()
     }
   }
-  const contexts = await Promise.all(Array.from({ length: Math.max(2, authors) }, () => browser.newContext()))
+  const contexts = await Promise.all(Array.from({ length: office ? authors + 1 : Math.max(2, authors) }, () => browser.newContext()))
   const local = [], ack = [], peer = [], prepareSamples = [], sqlLockSamples = []
+  const pendingCheckpoints = []
+  const batches = []
+  const writerUser = i => i >= authors ? 2 : !office || i === 0 ? 1 : i === 1 ? 3 : i + 3
   let commandResult = null
   let startCommand = null
   let coldOpenMs = null
@@ -111,14 +163,24 @@ async function measure(browser, hubPid, profile, padding, authors, agent, warmth
       await pages[0].waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('connected:'))
       coldOpenMs = Math.round(performance.now() - coldStart)
       for (let i = 1; i < pages.length; i++) {
-        await pages[i].goto(`${ui}/?node=${node}&user=${i < authors ? 1 : 2}`)
+        await pages[i].goto(`${ui}/?node=${node}&user=${writerUser(i)}`)
         await pages[i].waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('connected:'))
       }
     } else {
       for (let i = 0; i < pages.length; i++) {
-        await pages[i].goto(`${ui}/?node=${node}&user=${i < authors ? 1 : 2}`)
+        await pages[i].goto(`${ui}/?node=${node}&user=${writerUser(i)}`)
         await pages[i].waitForFunction(() => document.querySelector('[data-testid="status"]')?.textContent?.startsWith('connected:'))
       }
+    }
+    if (office) {
+      const slow = await contexts.at(-1).newCDPSession(pages.at(-1))
+      await slow.send('Emulation.setCPUThrottlingRate', { rate: 6 })
+      const before = await journal(node)
+      lifecycle.initialTail = Number(before.head_seq) - Number(before.checkpoint_seq)
+      if (tailMode === 'long_tail' && lifecycle.initialTail < longTailCount) {
+        throw new Error('Tail compacted before the measurement started')
+      }
+      lifecycle.open = await sampleHub(hubPid)
     }
     for (let i = 0; i < limit; i++) {
       const pos = i % authors
@@ -126,6 +188,7 @@ async function measure(browser, hubPid, profile, padding, authors, agent, warmth
       const viewer = pages[(pos + 1) % pages.length]
       await writer.locator('[data-block-id="bank"]').click()
       await writer.keyboard.press('End')
+      const previous = Number(await writer.getByTestId('save-status').getAttribute('data-seq'))
       bank += 'x'
       const start = performance.now()
       if (agent && i === 1) {
@@ -138,11 +201,29 @@ async function measure(browser, hubPid, profile, padding, authors, agent, warmth
       await writer.keyboard.insertText('x')
       local.push(performance.now() - start)
       await Promise.all([
-        writer.waitForFunction(() => document.querySelector('[data-testid="save-status"]')?.textContent === 'saved')
-          .then(() => ack.push(performance.now() - start)),
+        writer.waitForFunction(prior => {
+          const el = document.querySelector('[data-testid="save-status"]')
+          return el?.textContent === 'saved' && Number(el.dataset.seq) > prior
+        }, previous).then(() => ack.push(performance.now() - start)),
         viewer.waitForFunction((value) => document.querySelector('[data-block-id="bank"]')?.textContent === value, bank)
           .then(() => peer.push(performance.now() - start)),
       ])
+      if (office) {
+        const seq = Number(await writer.getByTestId('save-status').getAttribute('data-seq'))
+        pendingCheckpoints.push({ seq, start })
+        if (pendingCheckpoints.length >= 4 || i + 1 === limit) {
+          batches.push(observeCheckpoint(node, profile, pendingCheckpoints.splice(0)).catch(error => ({ error })))
+        }
+      }
+    }
+    if (office) {
+      await Promise.all(pages.map(page => page.waitForFunction(value =>
+        document.querySelector('[data-block-id="bank"]')?.textContent === value, bank)))
+      const samples = await Promise.all(batches)
+      for (const batch of samples) if (batch.error) throw batch.error
+      lifecycle.checkpointMs = distribution(samples.flat())
+      lifecycle.settled = await sampleHub(hubPid)
+      lifecycle.converged = pages.length
     }
     let outcome = 'not_requested'
     if (commandResult) {
@@ -179,9 +260,11 @@ async function measure(browser, hubPid, profile, padding, authors, agent, warmth
     return {
       profile, warmth, tailMode, tailLength, padding, authors, agent, samples: ack.length, coldOpenMs,
       localMs: distribution(local), ackMs: distribution(ack), peerMs: distribution(peer),
+      ...(office ? { lifecycle, lockingStatementMs: sqlStats?.lockWaitSamples?.length
+        ? distribution(sqlStats.lockWaitSamples) : null } : {}),
       ramBytes: rssBytes,
       ramPerRoomBytes: rssBytes === null ? null : Math.round(rssBytes / rooms),
-      sqlLockWaitMs: lockWaits,
+      ...(!office ? { sqlLockWaitMs: lockWaits } : {}),
       prepareLatencyMs: prepares,
       recoveryLatencyMs: null,
       casRetryRate: totalCasAttempts === 0 ? 0 : Math.round((totalCasRetries / totalCasAttempts) * 1000) / 1000,
@@ -190,6 +273,7 @@ async function measure(browser, hubPid, profile, padding, authors, agent, warmth
     }
   } finally {
     await Promise.all(contexts.map((context) => context.close()))
+    if (lifecycle) lifecycle.closed = await settledHub(hubPid)
   }
 }
 
@@ -206,19 +290,26 @@ try {
         VAULTER_COLLAB_STRICT_PROFILE: String(profile === 'strict'), VAULTER_COLLAB_REDIS_URL: '', VAULTER_COLLAB_CONTROL_REDIS_URL: '',
         VAULTER_LARAVEL_WEBHOOK_URL: backend + '/api/vaulter/v1', VAULTER_COLLAB_WEBHOOK_SECRET: 'e2e-collab-webhook-secret',
         VAULTER_COLLAB_PORT: '47234', VAULTER_COLLAB_MANAGEMENT_PORT: '47235', VAULTER_COLLAB_THROTTLE: '1000',
-        VAULTER_COLLAB_COMPACTION_INTERVAL_MS: '600000', VAULTER_COLLAB_READY_BACKEND_TTL_MS: '610000',
+        VAULTER_COLLAB_COMPACTION_INTERVAL_MS: office ? '500' : '600000', VAULTER_COLLAB_READY_BACKEND_TTL_MS: '610000',
       },
     })
     try {
       await waitFor(`${management}/livez`)
       for (const [padding, authors] of scenarios) {
+        if (office) {
+          for (const tail of ['short', 'long_tail']) {
+            const row = await measure(browser, hub.pid, profile, padding, authors, false, 'warm', tail)
+            process.stdout.write(JSON.stringify(row) + '\n')
+          }
+          continue
+        }
         for (const agent of [false, true]) {
           const warmth = padding === 51_200 && authors === 1 ? 'cold' : 'warm'
           const tailMode = padding === 51_200 && authors === 2 && agent ? 'long_tail' : 'short'
           process.stdout.write(JSON.stringify(await measure(browser, hub.pid, profile, padding, authors, agent, warmth, tailMode)) + '\n')
         }
       }
-      if (profile === 'strict') {
+      if (!office && profile === 'strict') {
         await fetch(`${backend}/e2e/sql-stats?reset=1`).catch(() => null)
         const setupRes = await fetch(backend + '/e2e/setup?scenario=A42&padding=51200')
         const node = (await setupRes.json()).node_id

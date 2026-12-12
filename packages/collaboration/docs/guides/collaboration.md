@@ -135,7 +135,7 @@ A Yjs sync message is **not** a save acknowledgement. Protocol 2 separates *deli
 The editor shows what is true: **synchronized** (connected, in step with the hub), **pending** (local edits without a
 receipt) and **saved** (every local update has its receipt). A refused or overflowing queue is **error**, never saved.
 
-| Mode | The edit reaches other clients | It is *saved* | Backend outage | A hub kill loses |
+| Standard profile mode | The edit reaches other clients | It is *saved* | Backend outage | A hub kill loses |
 |---|---|---|---|---|
 | `buffered` (default) | immediately, before the append | after its receipt | pending bytes stay in memory, bounded per room and in total; past the bound **every** room stops accepting writes until the ledger drains | updates that had no receipt; the RPO is **not** bounded by a debounce |
 | `durable` | immediately, but acknowledged only after the commit | after its receipt | writes stop in every room while appends fail; new envelopes are refused with `retry: true` and stay in the client queue | nothing that was acknowledged |
@@ -148,6 +148,26 @@ An acknowledged edit is in the database in both modes. Hub memory is bounded by 
 Hub → backend calls retry with full jitter (base 100 ms, cap 2 s, at most 5 attempts, 10 s in total, 2 s per attempt;
 `Retry-After` of a `429` is honoured). Network errors, `5xx` and `429` are retried; authorization, validation and
 generation errors are not.
+
+### Recovering a missing acknowledgement
+
+A strict room adds a single writer lease and commits before publication to peers. Both `buffered` and `durable`
+support the strict profile. The writer binding establishes the profile before the first edit, even if the status
+frame arrives later. A replacement Hub first loads the committed checkpoint and journal tail.
+
+- **Browser edit.** Reconnect the same Vue session and queue while the generation and write grant still match.
+  The original envelope retains its ID, hash and bytes. PHP keeps its receipt across compaction for the active
+  generation. A strict ACK includes the digest in `h`. Vue checks the pending ID, generation, digest and positive
+  sequence number before reporting a save. Standard ACKs may omit `h`. A changed generation requires draft recovery.
+- **Server command.** Query `office.status` with the original key and caller scope. A retry of the same intent
+  before the journal's `replay_until` returns the recorded outcome. Reuse the proposal, generation, schema,
+  read position and exact operation. At the deadline (one day after registration) and later, stop submitting on
+  `key_expired`. Check status under current permissions. A committed receipt remains available through
+  `CommandJournal::status`. If status is inconclusive, retain the key for reconciliation. Only an explicit new
+  decision may create another intent. The browser update queue does not submit server commands.
+
+Keep the journal and receipts through reconciliation, including during a client rollback. See
+[Outage recovery](../outage-recovery.md).
 
 ## Generations: the epoch
 
@@ -344,12 +364,19 @@ node move/trash/restore/purge, drive archive/unarchive/delete); a host reports a
 `AccessInvalidation::changed()`. The collaboration module increments a monotonic permission version for the drive
 (or `global`) in the same transaction, and:
 
-- every **append** checks the rights now; revoked writers get `403` at once;
+- every **append** rechecks permissions under the document lock. Losing Edit returns `403`. Losing View hides the document with `404`.
 - the hub **renews** a token before it expires (`VAULTER_COLLAB_RENEW_BEFORE_MS`, default 60 s); a renewal checks the rights
   again — a writer who lost `Edit` is renewed read-only, anyone without `View` is refused and the connection closes;
 - with `control.transport` set to `redis` or `http`, an ephemeral consumer sends a **control message** to the hubs, which
-  recheck the connections of that drive (`none` → closed `4403`, `read` → read-only, `write` → unchanged). The check covers
+  recheck the connections of that drive (`none` → closed with the reason code, `read` → read-only, `write` → unchanged). The check covers
   sync step 2, y-protocols updates and stateless envelopes. A control message is never replayed after a re-enable.
+
+A downgrade sends `{"t":"access","mode":"read","reason":"edit_revoked"}` only to the affected
+socket. The editor disables input and keeps a clean reader connected. With unacknowledged edits, it
+detaches the draft before refreshing its grant and loading the authoritative document. A late write
+renewal cannot undo a downgrade. A connection that loses View closes (`4404 document_gone` for hidden
+or missing content). Vue then drops the visible document and clears drafts for this identity and node.
+Diagnostics use the change reason and outcome without document text or room credentials.
 
 **Exposure bound.** If a control message is lost (or `control.transport` is `none`), a revoked writer is stopped no later than
 `hub.token_ttl + hub.clock_skew` after their last token was issued — **330 s** with the defaults. Renewal does not extend it
@@ -482,9 +509,57 @@ a restore — rebind on change), presence and the save status. Otherwise it uses
 - `collaboration` (default `true`) — `false` forces the autosave path.
 - `supported-schema-version` — sent with the session request; a newer document schema opens read-only and emits
   `schema-outdated`.
-- Any session failure other than "not offered" (network, `429`, `5xx`, `403`) leaves the editor **read-only** on the
-  loaded content and emits `collaboration-failed`: an autosave into a document that has a Yjs state would move its
-  generation, drop the state and throw every other participant out. Call `load()` (exposed) to retry.
+- The editor can use REST autosave for snapshot documents when no module is offered (a missing route
+  or `409 collaboration_unavailable`). A document in journal mode keeps its writer. A failed handshake,
+  network error, `429`, `5xx` or `403` leaves the editor read-only. Check the draft before calling `load()`.
+
+### Incompatible sessions and recovery
+
+Handle `CollaborationCompatibilityError` on a rejected `open()` or the component's
+`collaboration-failed` event. For an already open editor, watch `handle.error.value`.
+Show `error.recovery.en` or `error.recovery.ru` and use `error.code` to choose the next step.
+
+| Code | Operator action |
+| --- | --- |
+| `unsupported_protocol`, `unsupported_version` | Open with the matching adapter and client. Text expects `yjs/2`. Use Sheets for workbooks. |
+| `invalid_session`, `generation_mismatch` | Obtain a fresh session for the requested node and generation. |
+| `hub_unavailable` | Restore the WebSocket endpoint. A temporary outage keeps queued updates for a reconnect to the same generation. |
+| `collaboration_protocol_mismatch` | Deploy PHP and Hub with server protocol 2. |
+| `strict_hub_required`, `strict_binding_required` | Restore [strict room support](./hub#strict-room-writers) and writer binding on the existing generation. |
+
+If a writer receives an incompatible renewal, a read grant or a schema newer than the editor supports,
+pending edits become a detached draft. A new connection uses a fresh Y.Doc. Regaining write access
+never sends these edits automatically. An authorized host can show the draft alongside the reopened
+document and let the user copy selected text.
+
+```ts
+import { inspectDraft } from '@vaulter/vue-collaboration'
+
+const draft = handle.draft.value
+if (draft && canStillViewDocument) {
+  const preview = inspectDraft(draft)
+  showAsPlainText(preview.text, preview.generation, preview.pendingCount)
+}
+```
+
+For `VaulterDocumentNode`, the status slot exposes `draft` and `discardDraft`.
+Each incompatible renewal can leave a separate draft, including within the same generation.
+Keep the displayed draft until the user has recovered it or confirmed its removal.
+Await `discardDraft()` to remove that draft only, then check `draft` again for the next one.
+Existing IndexedDB entries keyed by generation remain readable. By default drafts live in memory
+until disposal. For IndexedDB persistence, opt in with
+`draftPersistence: { tenant, actor }` using the current authenticated tenant and type-qualified
+actor ID. Check `inspectDraft(draft).partial` before using the comparison. A draft can contain
+only pending envelopes if the full snapshot exceeded the storage limit or failed to decode.
+The recovery panel warns about incomplete text. Keep the original draft until recovery is confirmed.
+Recheck access before showing a preview. A current access refusal (HTTP 401/403 or a WebSocket access
+revocation) clears pending edits and all drafts for that document and identity. A superseded request
+cannot revoke a newer session.
+
+For rollback, stop new sessions, preserve local edits and [drain the journal](#switching-the-module-off).
+Verify that the checkpoint covers the tail. Keep the journal and receipts if the drain fails.
+Restore a tested PHP, Hub and Vue release together, including strict support for existing strict
+generations. Release the drain and verify one reader and writer before reopening admission.
 
 ## Extending
 
@@ -499,3 +574,65 @@ lives in documents). `issueSession($node, $epoch, $schemaVersion, $writable, $ac
 - [ADR-0031 — The collaboration package and the durability model](/adr/0031-collaboration-package-and-durability)
 - [ADR-0001 — Collaboration transport](/adr/0001-collaboration-transport)
 - [Authorization](/guides/abilities) — how `View` / `Comment` / `Edit` map to read/write
+
+### Recover a local draft after restore
+
+Configure `createCollaborationAdapter({ draftPersistence: { tenant, actor } })` using stable authenticated
+identities including the actor type. End the old handle and rebuild the adapter when the account or tenant changes.
+The browser persists pending edits in short batches. A complete ACK removes only this tab's active snapshot.
+After reload, the old text stays separate, even when the generation appears unchanged. A page crash before the
+IndexedDB transaction commits can lose the last batch. Memory-only sessions show a warning while edits are at risk.
+
+Use the host status slot with the Yjs adapter. Keep the host callbacks scoped to this source and account.
+
+```vue
+<template #status="{ collaborative, announcement, evidence, draft, draftPersistence }">
+  <CollaborationRecoveryPanel v-if="collaborative" :can-view="canView" :host="recoveryHost"
+    :announcement="announcement" :evidence="evidence" :draft="draft" :draft-persistence="draftPersistence" />
+  <p v-else role="status" aria-atomic="true">{{ announcement }}</p>
+</template>
+```
+
+Import `CollaborationRecoveryPanel` and `DraftRecoveryHost` from `@vaulter/vue-collaboration`.
+Provide `readCurrentText(signal)` for the current authorized document and `chooseFolder(signal)` for writable
+destinations (return null on cancellation). Implement `saveCopy({ folder, draft, signal })` by checking View
+and Create on the server and creating a separate document. Decode the draft in isolation using
+`materializeDraftDoc` and destroy the returned doc after export. An envelope-only legacy draft may lack a full
+base. Require a complete reconstruction before saving a copy. Respect the abort signal and never apply pending
+envelopes to the source room. Saving a copy leaves the local branch available until explicit discard.
+
+### Select an immutable revision for review
+
+Use `Vaulter\Collaboration\Review\ReviewCheckpoints` as an adapter in the host. Require the current author's
+View and Edit grants plus the host's approval permission. Once the queue is empty, record the request ID
+and a `ReviewTarget(nodeId, generation, sequence, updateId, sha256)` from the last committed receipt.
+Keep this target in the authorized host record, never rebuild it from a later room head or a browser selection.
+
+1. Call `prepare($actor, $target, deadlineSeconds: 1)` outside transactions. Present the result's `toArray()`
+   through `ReviewCheckpointPanel`. A timeout means `waiting`. Keep the request and retry with the same target
+   on refresh. Stop on `generation_changed` or `invalid_receipt` and start a fresh check.
+2. Use the panel's default slot to preview the immutable `revision_id` from Documents. A later update or
+   renamed checkpoint can require a new selection. Show `selection_required` and obtain an explicit choice.
+3. On `select`, call `accept($actor, $target, $revisionId, $coveredThrough, $assign)` with the displayed pair.
+   The callback receives the verified checkpoint and the owner's immutable revision under the document lock.
+   Reauthorize the assignment, retain the revision, and persist the assignment or its outbox row with the host's
+   original idempotency key in that transaction. Deliver to Review after commit. If the callback is skipped,
+   present the returned status again. A candidate alone never opens voting.
+
+Disable new requests independently of the journal. Keep the existing request ID and target through restarts.
+
+### Measure the Office editing workload
+
+On an isolated E2E host, set `VAULTER_BENCH_OFFICE=1` for both PHP and the browser runner.
+Run `node e2e/tests/support/measure-strict.mjs` with `VAULTER_BENCH_PROFILES=strict` against a strict PHP
+fixture and repeat with `standard` against its matching fixture. Use the same host, fixtures and sample count
+for both versions of the Hub. Compare the JSON lines after collecting at least 100 samples per scenario
+with `VAULTER_BENCH_SAMPLES=100`.
+
+The matrix uses 2, 10 and 15 distinct writer accounts plus a CPU-throttled reader. It checks the actual
+starting tail, waits for each new ACK sequence and peer rendering, and requests compaction every four
+updates while typing continues. Checkpoint latency includes batching and journal polling at 50 ms intervals.
+Compare p50, p95 and p99 with the RSS, queue and room counts before opening and after all contexts close.
+`lockingStatementMs` is elapsed query time including execution. Obtain isolated lock wait time from
+the database's lock telemetry during the same interval. A missing SQL sample is reported as null.
+The strict room lifecycle regression also checks ten close cycles, transaction listeners and timer cleanup.

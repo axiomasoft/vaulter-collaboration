@@ -62,6 +62,13 @@ final class DrainCommand extends Command
             return self::FAILURE;
         }
 
+        // Settlement also observes the drain flag. Leave the worker able to finish existing
+        // commands before raising that flag, then check again after the quiet window.
+        if ($documents->runningCommands() > 0) {
+            $this->components->error('Collaboration commands are still running. Pause command producers and reconcile the existing keys before draining.');
+
+            return self::FAILURE;
+        }
         $since = $state->begin();
         if ($since === null) {
             $this->components->error(sprintf(
@@ -114,6 +121,11 @@ final class DrainCommand extends Command
         }
 
         $left = $documents->all();
+        if ($documents->runningCommands() > 0) {
+            $this->components->error('A command entered during drain. Keep the module installed. Pause producers, --release and reconcile this command before repeating the drain.');
+
+            return self::FAILURE;
+        }
         if ($left === []) {
             $this->components->info('No document is pending: switch the module off (vaulter.modules.collaboration=false), or remove it with vaulter:module:uninstall collaboration.');
 

@@ -4,8 +4,8 @@ import { Editor, EditorContent } from '@tiptap/vue-3'
 import { Extension } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import Collaboration from '@tiptap/extension-collaboration'
-import { useVaulterClient, type CollaborationHandle } from '@vaulter/vue'
-import { createCollaborationAdapter, limitCollaborationUndo } from '@vaulter/vue-collaboration'
+import { useVaulterClient } from '@vaulter/vue'
+import { createCollaborationAdapter, limitCollaborationUndo, type VueCollaborationHandle } from '@vaulter/vue-collaboration'
 import type { Doc as YDoc } from 'yjs'
 import { UndoManager } from 'yjs'
 
@@ -16,7 +16,7 @@ const props = defineProps<{
 
 const client = useVaulterClient()
 const adapter = createCollaborationAdapter({ client })
-const collab = shallowRef<CollaborationHandle | null>(null)
+const collab = shallowRef<VueCollaborationHandle | null>(null)
 
 const editor = shallowRef<Editor | null>(null)
 let editorDoc: YDoc | undefined
@@ -104,7 +104,7 @@ onBeforeUnmount(() => {
     <h2>Vaulter collab e2e — node {{ props.nodeId }}</h2>
     <p>status: <b data-testid="status">{{ status }}</b></p>
     <p>access: <b data-testid="readonly">{{ collab?.readOnly?.value ? 'read-only' : 'writable' }}</b></p>
-    <p>save: <b data-testid="save-status">{{ collab?.status.value ?? 'pending' }}</b></p>
+    <p>save: <b data-testid="save-status" :data-seq="collab?.evidence.value.lastReceipt?.seq ?? 0">{{ collab?.status.value ?? 'pending' }}</b></p>
     <p>peers: <b data-testid="peers">{{ collab?.collaborators?.value.length ?? 0 }}</b></p>
     <p v-if="error" data-testid="error" class="error">{{ error }}</p>
     <EditorContent

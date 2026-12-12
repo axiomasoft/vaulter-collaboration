@@ -1,9 +1,10 @@
+import { CollaborationCompatibilityError } from './compatibility'
 import { validateCollaborationSession } from './session'
 import { ref, type Ref } from 'vue'
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider'
 import type { Doc as YDoc } from 'yjs'
 import type { CollaborationSession, Collaborator } from '@vaulter/vue'
-import { uuidV4 } from './envelope'
+import { strictWriterId, uuidV4 } from './envelope'
 
 /**
  * Turns a backend {@link CollaborationSession} into a live Hocuspocus transport bound
@@ -60,11 +61,11 @@ export interface AwarenessLike {
 
 /**
  * Why the hub ended a session: its generation is over (`epoch_changed`), its token expired
- * (`token_expired`), the writer lost the right to write (`forbidden` — a renewed session
+ * (`token_expired`), the writer lost the right to write (`write_revoked` — a renewed session
  * comes back read-only), or the backend refused the document's state itself
  * (`store_refused` — a renewed session would be refused again).
  */
-export type CollaborationEnd = 'epoch_changed' | 'token_expired' | 'unauthorized' | 'forbidden'
+export type CollaborationEnd = 'epoch_changed' | 'token_expired' | 'unauthorized' | 'forbidden' | 'write_revoked'
   | 'store_refused' | 'handoff' | 'draining' | 'document_gone' | 'too_large' | 'rate_limited' | 'connection_failed'
 
 /** The transport handle a provider factory returns. */
@@ -74,7 +75,7 @@ export interface CollaborationProviderHandle {
   /** Subscribe to connection-status changes; call the returned disposer to unsubscribe. */
   onConnectionChange?: (handler: (connected: boolean) => void) => () => void
   /** Subscribe to the hub ending the session; call the returned disposer to unsubscribe. */
-  onEnd?: (handler: (end: CollaborationEnd) => void) => () => void
+  onEnd?: (handler: (end: CollaborationEnd, issue?: CollaborationCompatibilityError) => void) => () => void
   /** Whether the transport reports itself connected right now (best-effort). */
   isConnected?: () => boolean
   /** Send a stateless message (a string) to the hub: the update envelopes go this way. */
@@ -110,7 +111,7 @@ export interface CollaborationTransportHandle {
   /** The raw provider handle (for advanced host wiring). */
   provider: CollaborationProviderHandle
   /** Call `handler` when the hub ends this session; returns a disposer. */
-  onEnd: (handler: (end: CollaborationEnd) => void) => () => void
+  onEnd: (handler: (end: CollaborationEnd, issue?: CollaborationCompatibilityError) => void) => () => void
   /** Send a stateless message to the hub (a no-op for a transport without the channel). */
   sendStateless: (payload: string) => void
   /** Call `handler` with each stateless message of the hub; returns a disposer. */
@@ -131,6 +132,7 @@ export function sessionEnd(code: number | undefined, reason: string | undefined)
   if (code === TOKEN_EXPIRED_CODE || reason === TOKEN_EXPIRED_REASON) {
     return 'token_expired'
   }
+  if (reason === 'edit_revoked') return 'write_revoked'
   if (code === FORBIDDEN_CODE || reason === FORBIDDEN_REASON) {
     return 'forbidden'
   }
@@ -159,13 +161,16 @@ function defaultHocuspocusProvider(args: {
   let token = args.token
   let expiresAt = 0
   let ended = false
-  const endHandlers = new Set<(end: CollaborationEnd) => void>()
+  const endHandlers = new Set<(end: CollaborationEnd, issue?: CollaborationCompatibilityError) => void>()
   const statelessHandlers = new Set<(payload: string) => void>()
-  function endSession(end: CollaborationEnd): void {
+  function endSession(end: CollaborationEnd, issue?: CollaborationCompatibilityError): void {
     if (ended) return
     ended = true
     websocket.disconnect()
-    for (const handler of endHandlers) handler(end)
+    for (const handler of endHandlers) {
+      if (issue) handler(end, issue)
+      else handler(end)
+    }
   }
 
   const websocket = new HocuspocusProviderWebsocket({
@@ -206,7 +211,12 @@ function defaultHocuspocusProvider(args: {
     if (end) endSession(end)
   })
   provider.on('authenticationFailed', (payload: { reason?: string }) => {
-    const end = sessionEnd(undefined, payload?.reason)
+    const reason = payload?.reason
+    if (reason === 'collaboration_protocol_mismatch' || reason === 'strict_hub_required') {
+      endSession('connection_failed', new CollaborationCompatibilityError(reason))
+      return
+    }
+    const end = sessionEnd(undefined, reason)
     if (end) endSession(end)
   })
   provider.attach()
@@ -277,6 +287,14 @@ export function openCollaborationTransport(
   session: CollaborationSession,
   options: CollaborationTransportOptions,
 ): CollaborationTransportHandle {
+  return openTransport(session, options)
+}
+
+export function openTransport(
+  session: CollaborationSession,
+  options: CollaborationTransportOptions,
+  onStrictBinding?: (payload: string) => void,
+): CollaborationTransportHandle {
   const validated = validateCollaborationSession(session)
   const binding = session.mode === 'write' && session.options.writer_binding === true ? writerBinding(options.doc) : null
   const factory = options.createHocuspocusProvider ?? defaultHocuspocusProvider
@@ -293,17 +311,20 @@ export function openCollaborationTransport(
     document: options.doc,
   })
 
+  let destroyed = false
   let synchronized = handle.isConnected?.() ?? false
   let negotiated = binding === null
   const connected = ref(synchronized && negotiated)
   const collaborators = ref<Collaborator[]>(collaboratorsFrom(handle.awareness))
 
   const disposeConnection = handle.onConnectionChange?.((value) => {
+    if (destroyed) return
     synchronized = value
     if (!value && binding) negotiated = false
     connected.value = synchronized && negotiated
   })
   const disposeBinding = binding && handle.onStateless?.((payload) => {
+    if (destroyed) return
     let message
     try {
       message = JSON.parse(payload)
@@ -312,8 +333,10 @@ export function openCollaborationTransport(
     }
     if (message?.t !== 'binding') return
     const clientId = message.client_id
-    if (message.profile === 'strict' && Number.isInteger(clientId) && clientId >= 0x80000000 && clientId <= 0xffffffff
+    if (message.profile === 'strict' && strictWriterId(clientId)
       && (binding.clientId === clientId || (binding.clientId === null && !options.doc.store.clients.has(options.doc.clientID)))) {
+      // A synchronous editor watcher can write and receive an ACK as soon as binding unlocks it.
+      onStrictBinding?.(payload)
       options.doc.clientID = clientId
       binding.clientId = clientId
       retargetAwareness(handle.awareness, clientId)
@@ -333,7 +356,7 @@ export function openCollaborationTransport(
 
   const disposers: Array<() => void> = []
 
-  function onEnd(handler: (end: CollaborationEnd) => void): () => void {
+  function onEnd(handler: (end: CollaborationEnd, issue?: CollaborationCompatibilityError) => void): () => void {
     const dispose = handle.onEnd?.(handler) ?? (() => {})
     disposers.push(dispose)
     return dispose
@@ -350,6 +373,7 @@ export function openCollaborationTransport(
   }
 
   function destroy(): void {
+    destroyed = true
     disposeConnection?.()
     disposeBinding?.()
     for (const dispose of disposers.splice(0)) {

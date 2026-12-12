@@ -1,3 +1,4 @@
+import { CollaborationCompatibilityError } from './compatibility'
 import type { CollaborationSession, NodeId, VaulterClient } from '@vaulter/vue'
 import type { CollaborationTransportOptions } from './transport'
 
@@ -33,7 +34,7 @@ export async function fetchCollaborationSession(
   validateCollaborationSession(session)
   // A coherent session for a different document must not be opened: its room is where appends go.
   if (session.node_id !== nodeId) {
-    throw new Error('Collaboration session is for another document')
+    throw new CollaborationCompatibilityError('invalid_session', 'Collaboration session is for another document')
   }
   const schemaOutdated = options.supportedSchemaVersion !== undefined
     && session.schema_version > options.supportedSchemaVersion
@@ -44,26 +45,26 @@ export async function fetchCollaborationSession(
 /** Validate the Yjs wire before constructing any provider or changing a live room. */
 export function validateCollaborationSession(session: CollaborationSession): { endpoint: string, room: string } {
   if (session.protocol !== 'yjs') {
-    throw new Error('Unsupported collaboration protocol')
+    throw new CollaborationCompatibilityError('unsupported_protocol')
   }
   if (session.version !== 'yjs/2') {
-    throw new Error('Unsupported collaboration version')
+    throw new CollaborationCompatibilityError('unsupported_version')
   }
   if (session.endpoint === null) {
-    throw new Error('Collaboration connection unavailable: no endpoint')
+    throw new CollaborationCompatibilityError('hub_unavailable', 'Collaboration connection unavailable: no endpoint')
   }
   if (typeof session.endpoint !== 'string' || !/^wss?:\/\/[^\s/]+(?:[/?#]|$)/.test(session.endpoint)) {
-    throw new Error('Invalid collaboration endpoint')
+    throw new CollaborationCompatibilityError('invalid_session', 'Invalid collaboration endpoint')
   }
   const room = session.options?.room
   const driveId = session.options?.drive_id
   if (typeof room !== 'string' || room.trim() === '' || typeof driveId !== 'string' || driveId === '') {
-    throw new Error('Invalid collaboration options')
+    throw new CollaborationCompatibilityError('invalid_session', 'Invalid collaboration options')
   }
   if (!['read', 'write'].includes(session.mode) || !Number.isInteger(session.generation)
       || session.generation < 0 || !Number.isInteger(session.schema_version) || session.schema_version < 1
       || typeof session.node_id !== 'string' || session.node_id === '') {
-    throw new Error('Invalid collaboration session')
+    throw new CollaborationCompatibilityError('invalid_session')
   }
   // Appends follow the room, not the node the editor asked for. The name must end in
   // ".<drive>.<node>.<generation>" for THIS session, and that generation is the one
@@ -72,7 +73,7 @@ export function validateCollaborationSession(session: CollaborationSession): { e
   const at = room.lastIndexOf(bound)
   const embedded = at < 0 ? '' : room.slice(at + bound.length)
   if (!/^(0|[1-9][0-9]*)$/.test(embedded) || embedded !== String(session.generation)) {
-    throw new Error('Invalid collaboration options')
+    throw new CollaborationCompatibilityError('generation_mismatch')
   }
   return { endpoint: session.endpoint, room }
 }

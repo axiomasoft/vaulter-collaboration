@@ -1,0 +1,27 @@
+{
+  "session": {"protocol": "yjs", "version": "yjs/2", "generation": 1, "schema_version": 1},
+  "profiles": [
+    {"name": "ordinary", "phpStrict": false, "hubStrict": false, "mode": "buffered", "profile": "standard", "commands": false},
+    {"name": "durable only", "phpStrict": false, "hubStrict": true, "mode": "durable", "profile": "standard", "commands": false},
+    {"name": "first writer on a non-strict Hub", "phpStrict": true, "hubStrict": false, "mode": "buffered", "profile": "standard", "commands": false},
+    {"name": "fenced writer", "phpStrict": true, "hubStrict": true, "mode": "buffered", "profile": "strict", "commands": true},
+    {"name": "fenced durable writer", "phpStrict": true, "hubStrict": true, "mode": "durable", "profile": "strict", "commands": true}
+  ],
+  "browsers": [
+    {"name": "current", "query": "protocol=2&client_session_id=0b6c1f0e-3a7d-4c55-9a1e-2f4b8d6c7e10", "standard": "write", "strict": "write"},
+    {"name": "before writer binding", "query": "protocol=2", "standard": "write", "strict": "read"},
+    {"name": "previous envelope", "query": "protocol=1", "standard": "read", "strict": "read"},
+    {"name": "unversioned", "query": "", "standard": "read", "strict": "read"},
+    {"name": "ambiguous protocol", "query": "protocol=2&protocol=1", "standard": "read", "strict": "read"}
+  ],
+  "refusals": [
+    {"code": "collaboration_protocol_mismatch", "http": {"code": "collaboration_protocol_mismatch"}},
+    {"code": "strict_hub_required", "http": {"code": "collaboration_room_conflict", "meta": {"context": {"reason": "strict_hub_required"}}}}
+  ],
+  "incompatible": [
+    {"wire": {"protocol": "univer-sheets", "version": "univer-sheets/1", "schema_version": 2}, "code": "unsupported_protocol"},
+    {"wire": {"version": "yjs/1"}, "code": "unsupported_version"},
+    {"wire": {"endpoint": null}, "code": "hub_unavailable"},
+    {"wire": {"generation": 2}, "code": "generation_mismatch"}
+  ]
+}

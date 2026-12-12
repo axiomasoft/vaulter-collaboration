@@ -43,13 +43,16 @@ echo "== stand scenarios 2, 3, 10" | tee -a "$log"
 status=0
 (
     cd "$root/packages/hub"
-    VAULTER_STAND_COMPOSE="$compose_file" \
-    VAULTER_STAND_BACKEND="http://127.0.0.1:${port}" \
-    VAULTER_STAND_HUB_A="ws://127.0.0.1:${hub_a_port}" \
-    VAULTER_STAND_HUB_B="ws://127.0.0.1:${hub_b_port}" \
-    VAULTER_STAND_MANAGEMENT_A="http://127.0.0.1:$((hub_a_port + 1))" \
-    VAULTER_STAND_MANAGEMENT_B="http://127.0.0.1:$((hub_b_port + 1))" \
-    node --test --test-concurrency=1 test/stand/*.stand.js
+    export VAULTER_STAND_COMPOSE="$compose_file"
+    export VAULTER_STAND_BACKEND="http://127.0.0.1:${port}"
+    export VAULTER_STAND_HUB_A="ws://127.0.0.1:${hub_a_port}"
+    export VAULTER_STAND_HUB_B="ws://127.0.0.1:${hub_b_port}"
+    export VAULTER_STAND_MANAGEMENT_A="http://127.0.0.1:$((hub_a_port + 1))"
+    export VAULTER_STAND_MANAGEMENT_B="http://127.0.0.1:$((hub_b_port + 1))"
+    node --test --test-concurrency=1 test/stand/*.stand.js || exit $?
+    if [ -n "${VAULTER_STAND_PREVIOUS_CLIENT:-}" ]; then
+        node "$root/e2e/tests/support/rolling-upgrade.mjs"
+    fi
 ) 2>&1 | tee -a "$log" || status=$?
 
 if [ "$status" -ne 0 ]; then

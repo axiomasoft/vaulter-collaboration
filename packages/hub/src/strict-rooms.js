@@ -25,7 +25,6 @@ export function createStrictRooms({
   onCasAttempt = () => {},
   onBaseMovedRetry = () => {},
 }) {
-  const owner = crypto.randomUUID()
   const live = new Map()
   const activeSequencers = new Set()
   const opening = new Set()
@@ -36,6 +35,9 @@ export function createStrictRooms({
   let running = false
 
   async function session({ documentId, generation, doc, onFailure = () => {}, traceparent = null, startedAtNs = null }) {
+    // Release can finish after a replacement starts opening on this same worker.
+    // A session-specific owner forces a new fence even after a release timeout.
+    const owner = crypto.randomUUID()
     const address = { document_id: documentId, generation, owner_id: owner }
     let credentials = null
     let type = 'vaulter/rich-text'
@@ -170,6 +172,8 @@ export function createStrictRooms({
   async function open(loaded, doc, { onFailure, traceparent = null, startedAtNs = null }) {
     if (!enabled) throw refusal('strict_hub_required')
     const key = keyOf(loaded.document_id, loaded.generation)
+    // Avoid waiting for our own lease when a duplicate open races the live document.
+    if (opening.has(key) || live.has(key)) throw refusal('owner_busy')
     opening.add(key)
     let initialStartedNs = typeof startedAtNs === 'bigint' ? startedAtNs : null
     try {
@@ -206,6 +210,8 @@ export function createStrictRooms({
   }
 
   function fault(entry, failure) {
+    // An old poll may finish after a replacement has opened under the same key.
+    if (live.get(keyOf(entry.documentId, entry.generation)) !== entry) return
     if (['stale_owner', 'owner_busy', 'collaboration_epoch_mismatch', 'strict_profile_required', 'log_gap', 'journal_hash_mismatch', 'missing_dependencies'].includes(failure?.code)) {
       entry.onFailure(failure)
     } else {
@@ -269,6 +275,12 @@ export function createStrictRooms({
 
   return {
     open, close, wake,
+    lifecycle() {
+      return {
+        live: live.size, opening: opening.size, cold: cold.size,
+        sequencers: activeSequencers.size, timers: Number(timer !== null),
+      }
+    },
     queueDepth() {
       let total = 0
       for (const seq of activeSequencers) {

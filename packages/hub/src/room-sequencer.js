@@ -424,6 +424,7 @@ export function createRoomSequencer({
   }
 
   async function catchUp(minimum = -1, startedAtNs = null) {
+    assertOpen()
     const started = typeof startedAtNs === 'bigint' ? startedAtNs : process.hrtime.bigint()
     try {
       const log = await load(appliedSeq < 0 ? undefined : appliedSeq)
@@ -628,6 +629,7 @@ export function createRoomSequencer({
               kind: prepared.reason ? 'reject' : 'commit', reason: prepared.reason, evidence: prepared.evidence,
               updates: bytes ? [{ update_id: crypto.randomUUID(), sha256: sha256Hex(bytes), payload: bytes.toString('base64') }] : [],
             })
+            assertOpen()
             if (outcome.state === 'committed') await catchUp(outcome.to_seq)
             return outcome
           })

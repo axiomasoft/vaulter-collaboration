@@ -259,7 +259,7 @@ test('a backend request above MAX_REQUEST_BYTES is never sent; it is answered 41
   const fetchImpl = async (url, init) => {
     calls.push(url)
 
-    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ generation: 0, update_id: '6f9619ff-8b86-4011-b42d-00c04fc964ff', seq: 3, persisted: true }) }
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ generation: 0, sha256: 'ab'.repeat(32), update_id: '6f9619ff-8b86-4011-b42d-00c04fc964ff', seq: 3, persisted: true }) }
   }
   const config = { webhookBase: 'http://laravel/api/vaulter/v1', webhookSecret: 's', webhookTimeoutMs: 0, maxRequestBytes: 2000, maxDocumentBytes: 3000 }
   const update = { token: 't', room: ROOM, generation: 0, updateId: '6f9619ff-8b86-4011-b42d-00c04fc964ff', sha256: 'ab'.repeat(32) }
@@ -287,7 +287,7 @@ test('the seed of an empty log may carry a whole state: it is sized as a checkpo
   const fetchImpl = async (url, init) => {
     calls.push(init)
 
-    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ generation: 0, update_id: '6f9619ff-8b86-4011-b42d-00c04fc964ff', seq: 1, persisted: true }) }
+    return { ok: true, status: 200, headers: { get: () => null }, json: async () => ({ generation: 0, sha256: 'ab'.repeat(32), update_id: '6f9619ff-8b86-4011-b42d-00c04fc964ff', seq: 1, persisted: true }) }
   }
   const config = { webhookBase: 'http://laravel/api/vaulter/v1', webhookSecret: 's', webhookTimeoutMs: 0, maxRequestBytes: 2000, maxDocumentBytes: 3000 }
   const update = { token: 't', room: ROOM, generation: 0, updateId: '6f9619ff-8b86-4011-b42d-00c04fc964ff', sha256: 'ab'.repeat(32) }

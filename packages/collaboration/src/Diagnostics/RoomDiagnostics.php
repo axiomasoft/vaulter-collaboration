@@ -34,6 +34,8 @@ final readonly class RoomDiagnostics
         public bool $pending,
         public ?int $markedThroughSequence,
         public bool $draining,
+        public ?string $driveId = null,
+        public ?string $tenantId = null,
     ) {}
 
     /**

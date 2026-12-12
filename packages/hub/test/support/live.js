@@ -133,7 +133,7 @@ export function journalWriter(content, type) {
  * envelope; `client.acks` (id → seq) holds what the hub committed, `client.nacks` what it refused.
  * Resolves once the room is synced. `registry` collects the client for `closeAll`.
  */
-export async function connect(hub, descriptor, registry = []) {
+export async function connect(hub, descriptor, registry = [], timeoutMs = 15_000) {
   const doc = new Y.Doc()
   const room = descriptor.options.room
   const strictBinding = descriptor.mode === 'write' && descriptor.options?.writer_binding === true
@@ -216,7 +216,7 @@ export async function connect(hub, descriptor, registry = []) {
   })
   registry.push(client)
 
-  await eventually(() => client.provider.isSynced && bindingReady, `sync of ${room} on ${hub}`)
+  await eventually(() => client.provider.isSynced && bindingReady, `sync of ${room} on ${hub}`, timeoutMs)
 
   return client
 }

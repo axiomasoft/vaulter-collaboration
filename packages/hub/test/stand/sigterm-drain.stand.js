@@ -1,7 +1,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
-import { closeAll, connect, eventually, pause, scene as newScene, session, stateOn, text } from '../support/live.js'
+import { closeAll, connect, eventually, json, pause, scene as newScene, session, stateOn, text } from '../support/live.js'
 import { exitCode, probe, receiptIds, signal, standEnv, up } from '../support/stand.js'
 
 // Scenario 10 (packages/collaboration/tests/scenarios.json): SIGTERM while a client is typing. The hub drains: /readyz
@@ -101,10 +101,16 @@ test('scenario 10: SIGTERM during typing — readiness falls at once, health sta
   // Whatever was acknowledged is committed and survives: the other hub rebuilds the room from the log.
   const acknowledged = entries.filter((entry) => client.acks.has(entry.id))
   assert.ok(acknowledged.length >= 5)
+  const evidence = await json(stand.backend + '/e2e/document/' + scene.node_id + '/journal')
+  assert.equal(evidence.generation, writer.generation)
+  const byId = new Map(evidence.receipts.map(row => [row.update_id, Number(row.seq)]))
+  assert.equal(byId.size, evidence.receipts.length)
   const reopened = await session(stand.backend, scene.node_id, scene.writer_user)
   const state = await stateOn(stand.hubB, reopened)
   for (const entry of acknowledged) {
     assert.ok(receipts.has(entry.id), `${entry.id} has its receipt`)
+    assert.equal(byId.get(entry.id), client.acks.get(entry.id))
+    assert.ok(Number(evidence.head_seq) >= byId.get(entry.id))
     assert.ok(state.includes(entry.words), `${entry.words} is in the room of the second hub`)
   }
 })

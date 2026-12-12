@@ -74,6 +74,7 @@ jobs:
               - "pint.json"
               - "rector.php"
               - "phpunit.xml*"
+              - "packages/collaboration/tests/Fixtures/office-protocol.json"
               - "testbench.yaml"
               - "scripts/test-db.sh"
             node:
