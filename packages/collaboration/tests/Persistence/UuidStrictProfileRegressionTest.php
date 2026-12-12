@@ -91,6 +91,12 @@ it('preserves strict profile, client_ids, command journal, and office settlement
         ->and(app(LogTables::class)->table('collaboration_commands')->where('id', $registered['id'])->value('tenant_id'))
         ->toBe($tenantUuid);
 
+    $route = [$tenantUuid, 'editor', 'writer', (string) $node->getKey(), (string) $docId, 0, 'uuid-cmd-1', $proposal, $digest];
+    expect($journal->officeCommand(...$route))->toBe(['state' => 'running'])
+        ->and($journal->officeSettlement(...$route))->toBeNull()
+        ->and($journal->officeCommand(...array_replace($route, [0 => (string) Str::uuid()])))->toBeNull()
+        ->and($journal->officeCommand(...array_replace($route, [8 => hash('sha256', 'other')])))->toBeNull();
+
     $stateVersion = Hub::aggregate($node)->state_version;
     $envelope = new UpdateEnvelope(0, (string) Str::uuid(), 'uuid-update', hash('sha256', 'uuid-update'), 'server', seedStateVersion: $stateVersion);
     $settled = $journal->settle($registered['id'], $owner, 1, 0, 0, $registered['fingerprint'], [$envelope], ['ok' => true]);

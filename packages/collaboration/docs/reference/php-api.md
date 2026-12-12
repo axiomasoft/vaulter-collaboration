@@ -18,6 +18,17 @@ interface HostUserResolver
 
 
 
+## Office command lookup
+
+`CommandJournal::officeCommand()` accepts a previously bound Office route with its exact
+tenant key, project, effective subject, resource, document, generation, command, proposal
+and plan digest. A running command returns only its state. Terminal commands return receipt
+metadata. An unknown or incompatible route returns `null`. Call `officeSettlement()` when
+only terminal outcomes are relevant.
+
+The query reads no command content and does not restore a user. Only trusted reconciliation
+code with a persisted route should use it. User-facing reads still go through `status()`.
+
 ## Additional reference rows
 
 | Collaboration | `CollaborationDriver` (documents) | container binding, `config('vaulter-collaboration.driver')` |
