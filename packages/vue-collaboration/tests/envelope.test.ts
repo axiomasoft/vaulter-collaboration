@@ -106,6 +106,36 @@ describe('envelope queue', () => {
     expect(queue.pendingBytes).toBe(3)
   })
 
+  it.each(['UUID', 'digest', 'both'])('matches Hub-normalized %s while replaying the exact original envelope', (mixed) => {
+    const uuid = 'ae12bc34-a1b2-4c3d-8e4f-123456789abc'
+    const id = mixed === 'digest' ? uuid : uuid.toUpperCase()
+    const { doc, queue, transport } = setup({
+      newId: () => id,
+      hash: bytes => mixed === 'UUID' ? sha256Hex(bytes) : sha256Hex(bytes).toUpperCase(),
+    })
+    queue.receive(JSON.stringify({ t: 'status', profile: 'strict', mode: 'buffered', writes: 'open' }))
+    doc.edit([1, 2, 3])
+    const [original] = transport.sent
+    const h = sha256Hex(Uint8Array.from([1, 2, 3]))
+    expect(JSON.parse(original)).toMatchObject({ id, h: mixed === 'UUID' ? h : h.toUpperCase(), b: 'AQID' })
+    queue.receive(JSON.stringify({ t: 'ack', g: 3, id: uuid, seq: 7, h: '0'.repeat(64) }))
+    expect(queue.pendingIds).toEqual([id])
+    queue.setReady(false)
+    queue.setReady(true)
+    expect(transport.sent).toEqual([original, original])
+    queue.receive(JSON.stringify({ t: 'ack', g: 3, id: uuid, seq: 7, h }))
+    expect(queue.pendingCount).toBe(0)
+    expect(queue.lastReceipt).toMatchObject({ id, seq: 7, generation: 3 })
+  })
+
+  it('does not case-fold arbitrary strings masquerading as UUIDs or hashes', () => {
+    const { doc, queue } = setup({ newId: () => 'LOCAL', hash: () => 'ZZ'.repeat(32) })
+    doc.edit([1])
+    queue.receive(ack('local'))
+    queue.receive(JSON.stringify({ t: 'ack', g: 3, id: 'LOCAL', seq: 7, h: 'zz'.repeat(32) }))
+    expect(queue.pendingCount).toBe(1)
+  })
+
   it('blocks new edits and queued retries while bound to a read-only transport', () => {
     const { doc, queue, transport } = setup()
     doc.edit([1])

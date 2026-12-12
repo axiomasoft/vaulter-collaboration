@@ -4,7 +4,7 @@ import { ref, type Ref } from 'vue'
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider'
 import type { Doc as YDoc } from 'yjs'
 import type { CollaborationSession, Collaborator } from '@vaulter/vue'
-import { uuidV4 } from './envelope'
+import { strictWriterId, uuidV4 } from './envelope'
 
 /**
  * Turns a backend {@link CollaborationSession} into a live Hocuspocus transport bound
@@ -286,6 +286,14 @@ export function openCollaborationTransport(
   session: CollaborationSession,
   options: CollaborationTransportOptions,
 ): CollaborationTransportHandle {
+  return openTransport(session, options)
+}
+
+export function openTransport(
+  session: CollaborationSession,
+  options: CollaborationTransportOptions,
+  onStrictBinding?: (payload: string) => void,
+): CollaborationTransportHandle {
   const validated = validateCollaborationSession(session)
   const binding = session.mode === 'write' && session.options.writer_binding === true ? writerBinding(options.doc) : null
   const factory = options.createHocuspocusProvider ?? defaultHocuspocusProvider
@@ -302,17 +310,20 @@ export function openCollaborationTransport(
     document: options.doc,
   })
 
+  let destroyed = false
   let synchronized = handle.isConnected?.() ?? false
   let negotiated = binding === null
   const connected = ref(synchronized && negotiated)
   const collaborators = ref<Collaborator[]>(collaboratorsFrom(handle.awareness))
 
   const disposeConnection = handle.onConnectionChange?.((value) => {
+    if (destroyed) return
     synchronized = value
     if (!value && binding) negotiated = false
     connected.value = synchronized && negotiated
   })
   const disposeBinding = binding && handle.onStateless?.((payload) => {
+    if (destroyed) return
     let message
     try {
       message = JSON.parse(payload)
@@ -321,8 +332,10 @@ export function openCollaborationTransport(
     }
     if (message?.t !== 'binding') return
     const clientId = message.client_id
-    if (message.profile === 'strict' && Number.isInteger(clientId) && clientId >= 0x80000000 && clientId <= 0xffffffff
+    if (message.profile === 'strict' && strictWriterId(clientId)
       && (binding.clientId === clientId || (binding.clientId === null && !options.doc.store.clients.has(options.doc.clientID)))) {
+      // A synchronous editor watcher can write and receive an ACK as soon as binding unlocks it.
+      onStrictBinding?.(payload)
       options.doc.clientID = clientId
       binding.clientId = clientId
       retargetAwareness(handle.awareness, clientId)
@@ -359,6 +372,7 @@ export function openCollaborationTransport(
   }
 
   function destroy(): void {
+    destroyed = true
     disposeConnection?.()
     disposeBinding?.()
     for (const dispose of disposers.splice(0)) {

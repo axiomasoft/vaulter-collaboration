@@ -14,7 +14,7 @@ import {
 import { fetchCollaborationSession, type CollaborationOptions, type ResolvedCollaborationSession } from './session'
 import { deriveDurabilityEvidence, deriveStatus, type CollaborationEvidence } from './status'
 import {
-  openCollaborationTransport,
+  openTransport,
   writerBinding,
   type AwarenessLike,
   type Collaborator,
@@ -432,7 +432,9 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   }
 
   function open({ session: resolved, readOnly }: ResolvedCollaborationSession): CollaborationTransportHandle {
-    const live = openCollaborationTransport(resolved, { doc: doc.value, ...options.providers })
+    const live = openTransport(resolved, { doc: doc.value, ...options.providers }, (binding) => {
+      queueFor(resolved.generation).receive(binding)
+    })
     const updates = queueFor(resolved.generation)
     const activeDoc = doc.value
 
@@ -496,6 +498,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
           // Ignore malformed JSON frames.
         }
 
+        // The transport forwards an accepted strict binding before unlocking the writer.
+        if (parsed?.t === 'binding') return
         if (parsed?.t === 'status' && !sessionReadOnly.value) {
           // A strict head can outlive the PHP setting. Older Hubs send status without a profile or binding.
           const binding = resolved.options.writer_binding === true

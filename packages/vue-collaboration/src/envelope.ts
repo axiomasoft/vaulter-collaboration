@@ -83,7 +83,7 @@ export interface EnvelopeQueue {
   readonly lastReceipt: EnvelopeReceipt | null
   /** Hub durability mode reported via `{"t":"status"}` frames. */
   readonly hubMode: 'buffered' | 'durable' | null
-  /** Hub room profile reported via `{"t":"status"}` frames. */
+  /** Room profile from binding or status. A strict generation cannot downgrade. */
   readonly profile: 'standard' | 'strict' | null
   /** Why writes were stopped if `writesStopped` is true. */
   readonly stopReason: string | null
@@ -142,6 +142,19 @@ function timers(callback: () => void, delayMs: number): () => void {
   const handle = setTimeout(callback, delayMs)
 
   return () => clearTimeout(handle)
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SHA256 = /^[0-9a-f]{64}$/i
+
+// Compare the Hub's canonical hex with provider-supplied values without changing a replay.
+function matchesDigest(original: string, value: unknown): boolean {
+  return original === value || (typeof value === 'string' && SHA256.test(original) && SHA256.test(value)
+    && original.toLowerCase() === value.toLowerCase())
+}
+
+export function strictWriterId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0x80000000 && value <= 0xffffffff
 }
 
 interface QueuedUpdate {
@@ -248,19 +261,26 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
     changed()
   }
 
+  function indexOfUpdate(id: unknown): number {
+    const exact = queue.findIndex(entry => entry.id === id)
+    if (exact !== -1 || typeof id !== 'string' || !UUID.test(id)) return exact
+    const key = id.toLowerCase()
+    return queue.findIndex(entry => entry.id.toLowerCase() === key && UUID.test(entry.id))
+  }
+
   function onAck(message: Record<string, unknown>): void {
     // An ack of another generation is not ours; one for an id already removed is a duplicate.
     if (message.g !== options.generation || typeof message.seq !== 'number'
       || !Number.isSafeInteger(message.seq) || message.seq < 1) {
       return
     }
-    const index = queue.findIndex((entry) => entry.id === message.id)
+    const index = indexOfUpdate(message.id)
     if (index < 0) {
       return
     }
     const target = queue[index]
     // Standard Hubs can omit the digest. A supplied one must identify these exact bytes.
-    if ((profile === 'strict' || message.h !== undefined) && message.h !== target.hash) return
+    if ((profile === 'strict' || message.h !== undefined) && !matchesDigest(target.hash, message.h)) return
     lastReceipt = Object.freeze({
       id: target.id,
       seq: message.seq,
@@ -278,7 +298,7 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
   }
 
   function onNack(message: Record<string, unknown>): void {
-    const entry = queue.find((candidate) => candidate.id === message.id)
+    const entry = queue[indexOfUpdate(message.id)]
     if (entry === undefined) {
       return
     }
@@ -298,7 +318,7 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
       hubMode = message.mode
       updated = true
     }
-    if ((message.profile === 'standard' || message.profile === 'strict') && message.profile !== profile) {
+    if (profile !== 'strict' && (message.profile === 'standard' || message.profile === 'strict') && message.profile !== profile) {
       profile = message.profile
       updated = true
     }
@@ -368,6 +388,11 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
         onAck(fields)
       } else if (fields.t === 'nack') {
         onNack(fields)
+      } else if (fields.t === 'binding' && fields.profile === 'strict' && strictWriterId(fields.client_id)) {
+        if (profile !== 'strict') {
+          profile = 'strict'
+          changed()
+        }
       } else if (fields.t === 'status') {
         onStatus(fields)
       } else {

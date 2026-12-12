@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
+import { watch } from 'vue'
 import { Doc as YDoc, XmlElement, XmlFragment, XmlText, encodeStateAsUpdate } from 'yjs'
 import {
   createCollaborationAdapter,
@@ -56,6 +57,79 @@ describe('4-stage durability evidence & envelope receipts', () => {
       lastCheckpointedRevisionId: 'rev-1',
     }).stage).toBe('checkpointed_revision')
     expect(deriveDurabilityEvidence({ ...base, failed: true }).stage).toBe('error')
+  })
+
+  it.each(['absent', 'late', 'standard before', 'standard after', 'synchronous'] as const)(
+    'requires a digest from strict binding even when status is %s', async (order) => {
+      const hub = fakeProvider()
+      const descriptor = hocuspocusSession()
+      const session = { ...descriptor, options: { ...descriptor.options, writer_binding: true } }
+      const vm = useCollaboration('42', {
+        client: clientFor(vi.fn().mockResolvedValue(session)),
+        providers: { createHocuspocusProvider: () => hub.handle },
+      })
+      const standard = { t: 'status', writes: 'open', mode: 'buffered', profile: 'standard' }
+      const edit = () => vm.doc.value.getText('t').insert(0, 'pending')
+      const stop = watch(vm.readOnly, (locked) => {
+        if (!locked && order === 'synchronous') edit()
+      }, { flush: 'sync' })
+      try {
+        await vm.connect()
+        if (order === 'standard before') hub.say(standard)
+        if (order === 'synchronous') {
+          const send = hub.handle.sendStateless!
+          hub.handle.sendStateless = (payload) => {
+            send(payload)
+            hub.say({ t: 'ack', g: 0, id: JSON.parse(payload).id, seq: 2 })
+          }
+          hub.setConnected(true)
+        }
+        hub.say({ t: 'binding', profile: 'strict', client_id: 0x80000001 })
+        if (order === 'standard after') hub.say(standard)
+        if (order !== 'synchronous') {
+          hub.setConnected(true)
+          edit()
+        }
+        const first = hub.envelopes()[0]
+        const ack = { t: 'ack', g: 0, id: first.id, seq: 2 }
+        hub.say(ack)
+        if (order === 'late') hub.say({ ...standard, profile: 'strict' })
+        expect(vm.status.value).toBe('pending')
+        expect(vm.evidence.value).toMatchObject({
+          profile: 'strict', lastReceipt: null, lastPersistedAt: null, localPendingCount: 1,
+        })
+        hub.say({ ...ack, h: first.h })
+        expect(vm.status.value).toBe('saved')
+      } finally {
+        stop()
+        vm.dispose()
+      }
+    },
+  )
+
+  it('ignores binding frames from a retired connection when the new writer negotiated standard', async () => {
+    const [old, current] = [fakeProvider(), fakeProvider()]
+    const descriptor = hocuspocusSession()
+    const session = { ...descriptor, options: { ...descriptor.options, writer_binding: true } }
+    const vm = useCollaboration('42', {
+      client: clientFor(vi.fn().mockResolvedValue(session)),
+      providers: { createHocuspocusProvider: vi.fn().mockReturnValueOnce(old.handle).mockReturnValue(current.handle) },
+    })
+    try {
+      await vm.connect()
+      vm.disconnect()
+      await vm.connect()
+      current.say({ t: 'binding', profile: 'standard', client_id: null })
+      current.say({ t: 'status', writes: 'open', mode: 'durable', profile: 'standard' })
+      current.setConnected(true)
+      old.say({ t: 'binding', profile: 'strict', client_id: 0x80000001 })
+      vm.doc.value.getText('t').insert(0, 'standard')
+      current.say({ t: 'ack', g: 0, id: current.envelopes()[0].id, seq: 2 })
+      expect(vm.evidence.value.profile).toBe('standard')
+      expect(vm.status.value).toBe('saved')
+    } finally {
+      vm.dispose()
+    }
   })
 
   it('only credits a receipt for the pending bytes, generation and valid log position', async () => {

@@ -151,8 +151,9 @@ generation errors are not.
 
 ### Recovering a missing acknowledgement
 
-A strict room adds a single writer lease and commits before publication to peers. This requires the strict profile
-in addition to durable mode. A replacement Hub first loads the committed checkpoint and journal tail.
+A strict room adds a single writer lease and commits before publication to peers. Both `buffered` and `durable`
+support the strict profile. The writer binding establishes the profile before the first edit, even if the status
+frame arrives later. A replacement Hub first loads the committed checkpoint and journal tail.
 
 - **Browser edit.** Reconnect the same Vue session and queue while the generation and write grant still match.
   The original envelope retains its ID, hash and bytes. PHP keeps its receipt across compaction for the active
