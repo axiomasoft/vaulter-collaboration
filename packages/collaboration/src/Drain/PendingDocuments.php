@@ -27,15 +27,20 @@ final readonly class PendingDocuments
         private DatabaseOptions $tables,
     ) {}
 
-    /** A registered intent can predate any log entry. The table can already be gone during rollback. */
+    /**
+     * A registered intent can predate any log entry. The table can already be gone during rollback.
+     *
+     * @phpstan-impure
+     */
     public function runningCommands(): int
     {
         $table = $this->tables->table('collaboration_commands');
         $connection = $this->database->connection();
+        if (!$connection->getSchemaBuilder()->hasTable($table)) {
+            return 0;
+        }
 
-        return $connection->getSchemaBuilder()->hasTable($table)
-            ? $connection->table($table)->useWritePdo()->where('state', 'running')->count()
-            : 0;
+        return $connection->table($table)->useWritePdo()->where('state', 'running')->count();
     }
 
     /** @return list<PendingMarker> in document id order */

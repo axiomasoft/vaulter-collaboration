@@ -30,6 +30,6 @@ final readonly class PendingRemovalGuard implements RemovalGuard
         return array_filter([
             'document(s) with saved collaboration edits not in a checkpoint yet (vaulter:collaboration:drain checkpoints them)' => $pending,
             'collaboration command(s) still running (reconcile original keys before removal)' => $this->documents->runningCommands(),
-        ]);
+        ], static fn (int $count): bool => $count > 0);
     }
 }

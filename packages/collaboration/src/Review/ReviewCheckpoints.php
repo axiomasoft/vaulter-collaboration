@@ -91,7 +91,7 @@ final readonly class ReviewCheckpoints
                 ->where('update_id', strtolower($target->updateId))->where('seq', $target->sequence)
                 ->lockForUpdate()->first(['sha256']);
             if ($head === null || $head->retiredAt !== null || $receipt === null
-                || !hash_equals((string) $receipt->sha256, strtolower($target->sha256))) {
+                || !is_string($receipt->sha256) || !hash_equals($receipt->sha256, strtolower($target->sha256))) {
                 return new ReviewCheckpoint($target, 'invalid_receipt');
             }
             if ($locked->pending !== null || $head->checkpointSeq < $target->sequence
@@ -121,7 +121,7 @@ final readonly class ReviewCheckpoints
                 $target, $selected ? 'accepted' : ($changed ? 'selection_required' : 'candidate'),
                 $head->checkpointSeq, $revision->stateVersion, $revision->id,
             );
-            if ($selected && $assign !== null) {
+            if ($assign !== null && $revisionId === $revision->id && $coveredThrough === $head->checkpointSeq) {
                 $assign($proof, $revision);
             }
 

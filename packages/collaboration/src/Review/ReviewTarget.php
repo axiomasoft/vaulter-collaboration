@@ -20,7 +20,7 @@ final readonly class ReviewTarget
         public string $sha256,
     ) {
         if ($nodeId === '' || $generation < 0 || $sequence < 1
-            || !Str::isUuid($updateId) || !preg_match('/^[a-f0-9]{64}$/iD', $sha256)) {
+            || !Str::isUuid($updateId) || preg_match('/^[a-f0-9]{64}$/iD', $sha256) !== 1) {
             throw new InvalidArgumentException('Invalid review acknowledgement.');
         }
     }

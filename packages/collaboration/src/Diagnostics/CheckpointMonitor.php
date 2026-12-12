@@ -39,7 +39,7 @@ final readonly class CheckpointMonitor
     /**
      * The same filtered projection for the operator panel and its export.
      *
-     * @param iterable<int|string> $nodes
+     * @param  iterable<int|string> $nodes
      * @return list<Card>
      */
     public function cards(Actor $actor, iterable $nodes): array
@@ -97,7 +97,8 @@ final readonly class CheckpointMonitor
             $key = 'vaulter:collaboration:checkpoint:'.hash('sha256', json_encode([
                 $room->tenantId, $room->driveId, $room->documentId, $room->nodeId,
             ], JSON_THROW_ON_ERROR));
-            $saved = $store->get($key);
+            $savedRaw = $store->get($key);
+            $saved = self::ticketFromCache($savedRaw);
             $now = Carbon::now()->getTimestamp();
             if ($requestId !== null && ($saved['id'] ?? null) !== $requestId) {
                 throw new LogicException('Unknown checkpoint request. Refresh the operator card.');
@@ -154,5 +155,36 @@ final readonly class CheckpointMonitor
                 'operator_id' => $ticket['owner'] ?? null,
             ];
         });
+    }
+
+    /**
+     * @return array{id: string, started: int, progress: int, generation: int, through: int, checkpoint: int, owner: string, finished?: int}|null
+     */
+    private static function ticketFromCache(mixed $raw): ?array
+    {
+        if (!is_array($raw)
+            || !is_string($raw['id'] ?? null)
+            || !is_int($raw['started'] ?? null)
+            || !is_int($raw['progress'] ?? null)
+            || !is_int($raw['generation'] ?? null)
+            || !is_int($raw['through'] ?? null)
+            || !is_int($raw['checkpoint'] ?? null)
+            || !is_string($raw['owner'] ?? null)) {
+            return null;
+        }
+        $ticket = [
+            'id' => $raw['id'],
+            'started' => $raw['started'],
+            'progress' => $raw['progress'],
+            'generation' => $raw['generation'],
+            'through' => $raw['through'],
+            'checkpoint' => $raw['checkpoint'],
+            'owner' => $raw['owner'],
+        ];
+        if (is_int($raw['finished'] ?? null)) {
+            $ticket['finished'] = $raw['finished'];
+        }
+
+        return $ticket;
     }
 }

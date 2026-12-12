@@ -264,7 +264,7 @@ describe('Pending edits across page reloads', () => {
     await vi.waitFor(async () => expect(await storedTexts()).toEqual(['still offline']))
     first.vm.dispose()
 
-    const after = editor(vi.fn().mockResolvedValue(hocuspocusSession({ generation: 1 })), true)
+    const after = editor(vi.fn().mockResolvedValue(hocuspocusSession({ generation: 1, options: { room: 'vaulter.documents.7.42.1', drive_id: '7' } })), true)
     await after.vm.connect()
     after.hubs[0].setConnected(true)
     await vi.waitFor(() => expect(after.vm.draft.value?.generation).toBe(0))

@@ -217,7 +217,8 @@ test('two observers see the rebound cursor once and no content change on leave',
       const current = cursors(peer)
       return current.length === 1 && current[0][0] === id && current[0][1].cursor?.offset === 1
     }), 'one current cursor')
-    author.disconnect()
+    author.destroy()
+    author.configuration.websocketProvider.destroy()
     await waitFor(() => peers.every(peer => cursors(peer).length === 0), 'departed cursor removed')
   }
   assert.deepEqual(peers.map(peer => Y.encodeStateVector(peer.document)), baseline)
