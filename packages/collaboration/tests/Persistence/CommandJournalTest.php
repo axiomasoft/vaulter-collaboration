@@ -350,3 +350,31 @@ it('captures per-command traceparent independently and preserves idempotent fing
     $nextSecond = $db->transaction(fn () => $journal->next(app(CollaborativeState::class)->lock($node->getKey())));
     expect($nextSecond)->toMatchArray(['id' => $second['id'], 'traceparent' => null]);
 });
+
+it('refuses tenant drift before exposing or settling a command', function (bool $row, bool $intent): void {
+    Hub::configure();
+    $node = Hub::document();
+    $db = app(VaulterDatabase::class);
+    $db->write(fn () => Hub::aggregate($node)->forceFill(['write_mode' => 'journal'])->save());
+    $owner = (string) Str::uuid();
+    $db->transaction(function () use ($node, $owner): void {
+        $doc = app(CollaborativeState::class)->lock($node->getKey());
+        $rooms = app(RoomOwnership::class);
+        $rooms->selectProfile($doc, strict: true);
+        $rooms->acquire($doc, $owner);
+    });
+    $scope = new CommandActor(Actor::user(AccessTestHelpers::user())->ref(), null, 'test', 'writer', (string) $node->drive_id, (string) $node->getKey());
+    $journal = app(CommandJournal::class);
+    $command = $journal->register($scope, 'cmd-1', (string) Str::uuid(), hash('sha256', 'proposal'), 0, 1, 0, ['atomic_effects' => []]);
+    $commands = DB::table(app(DatabaseOptions::class)->table('collaboration_commands'));
+    $commands->where('id', $command['id']);
+    $stored = json_decode((clone $commands)->value('intent'), true, flags: JSON_THROW_ON_ERROR);
+    $stored['tenant'] = $intent ? '0' : null;
+    $commands->update(['tenant_id' => $row ? '0' : null, 'intent' => json_encode($stored, JSON_THROW_ON_ERROR)]);
+
+    expect(fn () => $db->transaction(fn () => $journal->next(app(CollaborativeState::class)->lock($node->getKey()))))
+        ->toThrow(LogicException::class, 'Invalid stored collaboration command scope.')
+        ->and(fn () => $journal->settle($command['id'], $owner, 1, 0, 0, $command['fingerprint'], [], []))
+        ->toThrow(LogicException::class, 'Invalid stored collaboration command scope.')
+        ->and($commands->value('state'))->toBe('running');
+})->with([[true, false], [false, true], [true, true]]);

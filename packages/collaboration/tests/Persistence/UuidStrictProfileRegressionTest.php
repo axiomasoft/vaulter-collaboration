@@ -9,6 +9,7 @@ use Illuminate\Support\Str;
 use Vaulter\Collaboration\Persistence\CommandActor;
 use Vaulter\Collaboration\Persistence\CommandJournal;
 use Vaulter\Collaboration\Persistence\LogTables;
+use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\RoomOwnership;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
@@ -55,11 +56,22 @@ it('preserves strict profile, client_ids, command journal, and office settlement
         expect($head->profile)->toBe('strict');
         $rooms->acquire($locked, $owner);
 
+        $clients = app(LogTables::class)->table('collaboration_client_ids');
+        expect(fn () => $rooms->bindBrowser($locked, null, 'sub-uuid', $session))->toThrow(RoomWriteConflict::class)
+            ->and(fn () => $rooms->allocateServer($locked, 0, $owner, [1002]))->toThrow(RoomWriteConflict::class)
+            ->and($clients->count())->toBe(0);
+
         $browserClientId = $rooms->bindBrowser($locked, $locked->tenantId, 'sub-uuid', $session);
         $rooms->assertBrowser($locked, $locked->tenantId, 'sub-uuid', $session, $browserClientId);
         $serverClientId = $rooms->allocateServer($locked, $locked->tenantId, $owner, [1001]);
         expect($browserClientId)->toBeGreaterThanOrEqual(0x80000000)
-            ->and($serverClientId)->toBe(1);
+            ->and($serverClientId)->toBe(1)
+            ->and($rooms->allocateServer($locked, $locked->tenantId, $owner, []))->toBe($serverClientId);
+
+        (clone $clients)->where('session_id', $owner)->update(['tenant_id' => null]);
+        expect(fn () => $rooms->allocateServer($locked, $locked->tenantId, $owner, [1003]))->toThrow(RoomWriteConflict::class)
+            ->and((clone $clients)->where('client_id', 1003)->exists())->toBeFalse();
+        (clone $clients)->where('session_id', $owner)->update(['tenant_id' => $locked->tenantId]);
 
         return $head;
     });
@@ -78,6 +90,12 @@ it('preserves strict profile, client_ids, command journal, and office settlement
     expect($registered['state'])->toBe('running')
         ->and(app(LogTables::class)->table('collaboration_commands')->where('id', $registered['id'])->value('tenant_id'))
         ->toBe($tenantUuid);
+
+    $route = [$tenantUuid, 'editor', 'writer', (string) $node->getKey(), (string) $docId, 0, 'uuid-cmd-1', $proposal, $digest];
+    expect($journal->officeCommand(...$route))->toBe(['state' => 'running'])
+        ->and($journal->officeSettlement(...$route))->toBeNull()
+        ->and($journal->officeCommand(...array_replace($route, [0 => (string) Str::uuid()])))->toBeNull()
+        ->and($journal->officeCommand(...array_replace($route, [8 => hash('sha256', 'other')])))->toBeNull();
 
     $stateVersion = Hub::aggregate($node)->state_version;
     $envelope = new UpdateEnvelope(0, (string) Str::uuid(), 'uuid-update', hash('sha256', 'uuid-update'), 'server', seedStateVersion: $stateVersion);
