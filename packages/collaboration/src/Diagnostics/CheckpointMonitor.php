@@ -72,7 +72,8 @@ final readonly class CheckpointMonitor
         }
         $this->diagnostics->flushGeneration($actor, $node, (int) $card['generation'], $deadlineSeconds);
 
-        return $this->card($actor, $node) ?? throw NodeNotFoundException::forId($node);
+        // A later tail may already have its own ticket by the time the wait resolves.
+        return $this->card($actor, $node, requestId: (string) $card['request_id']) ?? throw NodeNotFoundException::forId($node);
     }
 
     /** @return Card|null */
