@@ -549,7 +549,9 @@ Await `discardDraft()` to remove that draft only, then check `draft` again for t
 Existing IndexedDB entries keyed by generation remain readable. By default drafts live in memory
 until disposal. For IndexedDB persistence, opt in with
 `draftPersistence: { tenant, actor }` using the current authenticated tenant and type-qualified
-actor ID. A bounded draft may contain only pending envelopes, so a preview can be incomplete.
+actor ID. Check `inspectDraft(draft).partial` before using the comparison. A draft can contain
+only pending envelopes if the full snapshot exceeded the storage limit or failed to decode.
+The recovery panel warns about incomplete text. Keep the original draft until recovery is confirmed.
 Recheck access before showing a preview. A current access refusal (HTTP 401/403 or a WebSocket access
 revocation) clears pending edits and all drafts for that document and identity. A superseded request
 cannot revoke a newer session.

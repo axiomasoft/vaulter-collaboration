@@ -16,7 +16,7 @@ const labels = {
     online: 'Connected', offline: 'Disconnected', pending: 'Awaiting server confirmation',
     ack: 'Last server confirmation', none: 'None yet',
     storage: 'Local storage unavailable. Keep this page open until your edits are saved.',
-    partial: 'Only pending changes are available. The comparison may omit text from the original document.',
+    partial: 'The comparison may omit text. Some draft data is missing or unreadable.',
     draft: 'Separate local draft from generation', compare: 'Compare text', current: 'Current document',
     copy: 'Save a copy in another folder', success: 'Copy saved. The local draft is still available.',
     error: 'Could not complete the action. Check access and try again.',
@@ -25,7 +25,7 @@ const labels = {
     online: 'Подключено', offline: 'Нет связи', pending: 'Ожидают подтверждения сервера',
     ack: 'Последнее подтверждение сервера', none: 'Пока нет',
     storage: 'Локальное хранилище недоступно. Дождитесь сохранения правок, прежде чем закрыть страницу.',
-    partial: 'Доступны только неподтверждённые правки. Сравнение может не содержать часть исходного текста.',
+    partial: 'Сравнение может не содержать часть текста. Некоторые данные черновика отсутствуют или повреждены.',
     draft: 'Отдельный локальный черновик поколения', compare: 'Сравнить текст', current: 'Текущий документ',
     copy: 'Сохранить копию в другой папке', success: 'Копия сохранена. Локальный черновик остался доступен.',
     error: 'Действие не выполнено. Проверьте права и повторите попытку.',
@@ -45,7 +45,7 @@ export const CollaborationRecoveryPanel = defineComponent({
     locale: { type: String as PropType<'ru' | 'en'>, default: 'en' },
   },
   setup(props) {
-    const comparison = shallowRef<{ current: string, local: string } | null>(null)
+    const comparison = shallowRef<{ current: string, local: string, partial: boolean } | null>(null)
     const result = ref<'success' | 'error' | null>(null)
     const busy = ref(false)
     let controller: AbortController | undefined
@@ -70,7 +70,9 @@ export const CollaborationRecoveryPanel = defineComponent({
       try {
         if (action === 'compare') {
           const current = await host.readCurrentText(signal)
-          if (!signal.aborted) comparison.value = { current, local: inspectDraft(draft).text }
+          if (signal.aborted) return
+          const preview = inspectDraft(draft)
+          comparison.value = { current, local: preview.text, partial: !!preview.partial }
         } else {
           const folder = await host.chooseFolder(signal)
           if (folder === null || signal.aborted) return
@@ -102,7 +104,7 @@ export const CollaborationRecoveryPanel = defineComponent({
         ]) : null,
         draft ? h('div', [
           h('strong', [t.draft, ' ', String(draft.generation)]),
-          !(draft as CollaborationDraft).stateBase64 ? h('p', t.partial) : null,
+          !(draft as CollaborationDraft).stateBase64 || comparison.value?.partial ? h('p', t.partial) : null,
           ...(props.host ? (['compare', 'copy'] as const).map(action => h('button', {
             type: 'button', disabled: busy.value, onClick: () => { void perform(action) },
           }, t[action])) : []),

@@ -25,6 +25,8 @@ export interface CollaborationDraftPreview {
   readonly pendingCount: number
   readonly bytes: number
   readonly text: string
+  /** The saved state is missing, damaged or contains an unreadable envelope. */
+  readonly partial?: boolean
 }
 
 const ORIGIN = { source: 'vaulter-draft-recovery' }
@@ -53,13 +55,20 @@ function extractFromSharedType(shared: unknown): string {
  * The caller owns and must destroy the returned YDoc when finished.
  */
 export function materializeDraftDoc(draft: CollaborationDraft): YDoc {
-  const doc = new YDoc()
+  return recoverDraft(draft).doc
+}
 
-  if (typeof draft.stateBase64 === 'string' && draft.stateBase64 !== '') {
+function recoverDraft(draft: CollaborationDraft): { doc: YDoc, partial: boolean } {
+  let doc = new YDoc()
+  let partial = !draft.stateBase64
+  if (draft.stateBase64) {
     try {
       applyUpdate(doc, fromBase64(draft.stateBase64), ORIGIN)
     } catch {
-      // Fall back cleanly to applying individual envelopes when snapshot decoding fails.
+      // A failed update can leave partially applied structs. Replay the tail into a clean doc.
+      doc.destroy()
+      doc = new YDoc()
+      partial = true
     }
   }
 
@@ -68,19 +77,23 @@ export function materializeDraftDoc(draft: CollaborationDraft): YDoc {
     try {
       payload = JSON.parse(raw)
     } catch {
+      partial = true
       continue
     }
-    if (
-      typeof payload === 'object'
-      && payload !== null
-      && typeof (payload as { b?: unknown }).b === 'string'
-      && (payload as { b: string }).b !== ''
-    ) {
-      applyUpdate(doc, fromBase64((payload as { b: string }).b), ORIGIN)
+    const body = (payload as { b?: unknown } | null)?.b
+    if (typeof body !== 'string' || body === '') {
+      partial = true
+      continue
+    }
+    try {
+      applyUpdate(doc, fromBase64(body), ORIGIN)
+    } catch (error) {
+      doc.destroy()
+      throw error
     }
   }
 
-  return doc
+  return { doc, partial }
 }
 
 function resolveSharedText(doc: YDoc, key: string): string {
@@ -117,33 +130,37 @@ function resolveSharedText(doc: YDoc, key: string): string {
  * Extract plain readable text from a retired draft's shared Yjs root without touching the live room doc.
  */
 export function extractDraftText(draft: CollaborationDraft, field = 'default'): string {
-  const doc = materializeDraftDoc(draft)
+  return inspectDraft(draft, field).text
+}
 
-  try {
-    if (doc.share.has(field)) {
-      return resolveSharedText(doc, field)
-    }
-
-    const parts: string[] = []
-    for (const key of doc.share.keys()) {
-      const value = resolveSharedText(doc, key)
-      if (value !== '') {
-        parts.push(value)
-      }
-    }
-
-    return parts.join('\n')
-  } finally {
-    doc.destroy()
+function sharedText(doc: YDoc, field: string): string {
+  if (doc.share.has(field)) {
+    return resolveSharedText(doc, field)
   }
+
+  const parts: string[] = []
+  for (const key of doc.share.keys()) {
+    const value = resolveSharedText(doc, key)
+    if (value !== '') {
+      parts.push(value)
+    }
+  }
+
+  return parts.join('\n')
 }
 
 export function inspectDraft(draft: CollaborationDraft, field = 'default'): CollaborationDraftPreview {
-  return Object.freeze({
-    generation: draft.generation,
-    capturedAt: draft.capturedAt ?? draft.updatedAt ?? null,
-    pendingCount: draft.pendingCount ?? draft.envelopes.length,
-    bytes: draft.bytes,
-    text: extractDraftText(draft, field),
-  })
+  const { doc, partial } = recoverDraft(draft)
+  try {
+    return Object.freeze({
+      generation: draft.generation,
+      capturedAt: draft.capturedAt ?? draft.updatedAt ?? null,
+      pendingCount: draft.pendingCount ?? draft.envelopes.length,
+      bytes: draft.bytes,
+      text: sharedText(doc, field),
+      partial,
+    })
+  } finally {
+    doc.destroy()
+  }
 }
