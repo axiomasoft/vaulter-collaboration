@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { watch } from 'vue'
-import { inspectDraft, useCollaboration, type CollaborationDraft } from '../src'
+import { inspectDraft, sessionEnd, useCollaboration, type CollaborationDraft } from '../src'
 import { clientFor, fakeProvider, flush, hocuspocusSession } from './support/fakes'
 
 const scope = { tenant: 'a', actor: 'user:1' }
@@ -219,6 +219,24 @@ describe('Live role changes', () => {
     expect(vm.draft.value).toBeNull()
     expect(vm.connected.value).toBe(false)
     expect(vm.readOnly.value).toBe(true)
+  })
+
+  it('preserves pending edits when append is denied before the role control frame', async () => {
+    storage()
+    const { vm, hubs, edit } = editor(vi.fn().mockResolvedValueOnce(writable).mockResolvedValue({ ...writable, mode: 'read' }), true)
+    await vm.connect()
+    hubs[0].setConnected(true)
+    edit('pending at downgrade')
+    const end = sessionEnd(4403, 'edit_revoked')
+    expect(end).toBe('write_revoked')
+    hubs[0].end(end!)
+    await flush()
+    hubs[1].setConnected(true)
+    await vi.waitFor(async () => expect(await storedTexts()).toEqual(['pending at downgrade']))
+    expect(vm.readOnly.value).toBe(true)
+    expect(hubs[1].sent).toEqual([])
+    expect(vm.doc.value.getText('t').toString()).toBe('')
+    expect(inspectDraft(vm.draft.value!).text).toBe('pending at downgrade')
   })
 
   it('keeps a clean reader subscribed and rejects further local sends', async () => {

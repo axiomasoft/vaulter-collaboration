@@ -61,11 +61,11 @@ export interface AwarenessLike {
 
 /**
  * Why the hub ended a session: its generation is over (`epoch_changed`), its token expired
- * (`token_expired`), the writer lost the right to write (`forbidden` — a renewed session
+ * (`token_expired`), the writer lost the right to write (`write_revoked` — a renewed session
  * comes back read-only), or the backend refused the document's state itself
  * (`store_refused` — a renewed session would be refused again).
  */
-export type CollaborationEnd = 'epoch_changed' | 'token_expired' | 'unauthorized' | 'forbidden'
+export type CollaborationEnd = 'epoch_changed' | 'token_expired' | 'unauthorized' | 'forbidden' | 'write_revoked'
   | 'store_refused' | 'handoff' | 'draining' | 'document_gone' | 'too_large' | 'rate_limited' | 'connection_failed'
 
 /** The transport handle a provider factory returns. */
@@ -132,6 +132,7 @@ export function sessionEnd(code: number | undefined, reason: string | undefined)
   if (code === TOKEN_EXPIRED_CODE || reason === TOKEN_EXPIRED_REASON) {
     return 'token_expired'
   }
+  if (reason === 'edit_revoked') return 'write_revoked'
   if (code === FORBIDDEN_CODE || reason === FORBIDDEN_REASON) {
     return 'forbidden'
   }

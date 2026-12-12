@@ -186,7 +186,7 @@ test('a 403 nacks retry:false, closes the writer\'s connection with 4403 and the
   await room.persistence.ledger.flush()
 
   assert.equal(writer.of('nack')[0].retry, false)
-  assert.deepEqual(writer.closed, [{ code: 4403, reason: 'forbidden' }])
+  assert.deepEqual(writer.closed, [{ code: 4403, reason: 'edit_revoked' }])
   assert.deepEqual(other.closed, [EPOCH_CHANGED], 'it holds the refused update too')
   assert.equal(room.persistence.isFenced(ROOM), true)
 })

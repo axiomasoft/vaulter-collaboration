@@ -13,6 +13,7 @@ export const DOCUMENT_GONE = Object.freeze({ code: 4404, reason: 'document_gone'
 export const TOKEN_EXPIRED = Object.freeze({ code: 4001, reason: 'Collaboration token expired' })
 
 /** Close code for a writer the backend refused because it may no longer write (403). */
+export const EDIT_REVOKED = Object.freeze({ code: 4403, reason: 'edit_revoked' })
 export const FORBIDDEN = Object.freeze({ code: 4403, reason: 'forbidden' })
 
 /** Close code of every connection when the hub shuts down (src/shutdown.js): reconnect to another hub. */

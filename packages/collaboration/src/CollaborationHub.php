@@ -184,6 +184,7 @@ final readonly class CollaborationHub
         return $this->log->append($call->ref->nodeId, $update, function () use ($call, $fencedPv): void {
             // UpdateLog invokes this after T → N → D locks, inside the append transaction.
             $current = $this->open($call, $call->room);
+            $this->assertVisible($current, $call);
             if (!$current->writable) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
@@ -292,7 +293,9 @@ final readonly class CollaborationHub
     private function assertWrite(CollaborationCall $call, LockedDocumentState $locked): void
     {
         $this->ownership->assertGeneration($locked, $call->ref->epoch);
-        if (!$this->open($call, $call->room)->writable) {
+        $current = $this->open($call, $call->room);
+        $this->assertVisible($current, $call);
+        if (!$current->writable) {
             throw PermissionDeniedException::forAbility(Ability::Edit->value);
         }
     }

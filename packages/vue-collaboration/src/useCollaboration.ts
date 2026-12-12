@@ -639,14 +639,18 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     }
   }
 
-  function reopen(end: CollaborationEnd | 'write_revoked', issue?: CollaborationCompatibilityError): void {
+  function reopen(end: CollaborationEnd, issue?: CollaborationCompatibilityError): void {
     const previousRoom = session.value?.options.room
     const previousGeneration = session.value?.generation
     const mine = ++generation
     teardown()
     const identityRefused = end === 'forbidden' || end === 'unauthorized'
     if (identityRefused || end === 'document_gone') revokeAccess(end === 'document_gone')
-    if (end === 'write_revoked') resetDoc()
+    if (end === 'write_revoked') {
+      sessionReadOnly.value = true
+      resetDoc()
+      refreshStatus()
+    }
     if (end === 'epoch_changed') {
       freshDocPending.value = true
       resetDoc()

@@ -8,7 +8,7 @@ import { config as defaultConfig } from './config.js'
 import { createLedger } from './ledger.js'
 import { createLimits, envelopeIdOf, isWriteMessage, LIMIT, readMessageHeader, readVarUint } from './limits.js'
 import { retryPolicy } from './retry.js'
-import { closeConnection, DOCUMENT_GONE, EPOCH_CHANGED, FORBIDDEN, HANDOFF, TOKEN_EXPIRED, TOO_MANY_ROOMS } from './rooms.js'
+import { closeConnection, DOCUMENT_GONE, EDIT_REVOKED, EPOCH_CHANGED, FORBIDDEN, HANDOFF, TOKEN_EXPIRED, TOO_MANY_ROOMS } from './rooms.js'
 import { checkReviewMarks, extensionsFor, FIELD, lostAttributes } from './schema.js'
 import { createStrictRooms } from './strict-rooms.js'
 import { activeTraceparent, initHubTracing, normalizeTraceparent, withoutTraceContext, withTraceparent } from './backend.js'
@@ -554,7 +554,7 @@ export function createPersistence({
       },
       epochMismatch: (documentName) => fence(documentName, EPOCH_CHANGED),
       documentGone: (documentName) => fence(documentName, DOCUMENT_GONE),
-      forbidden: (entry) => entry.connections.forEach((connection) => closeConnection(connection, FORBIDDEN)),
+      forbidden: (entry) => entry.connections.forEach((connection) => closeConnection(connection, EDIT_REVOKED)),
       unauthorized: (entry) => entry.connections.forEach((connection) => closeConnection(connection, TOKEN_EXPIRED)),
       protocolMismatch: () => reportProtocolMismatch(),
       changed: () => evaluateWrites(),
@@ -1222,7 +1222,7 @@ export function createPersistence({
           // A disappearing View grant is indistinguishable from a missing document.
           closeConnection(connection, DOCUMENT_GONE)
         } else if (failure?.status === 401 || failure?.status === 403) {
-          closeConnection(connection, failure.status === 401 ? TOKEN_EXPIRED : FORBIDDEN)
+          closeConnection(connection, failure.status === 401 ? TOKEN_EXPIRED : EDIT_REVOKED)
         } else {
           const terminal = ['client_id_conflict', 'invalid_update', NACK.DOCUMENT_TOO_LARGE, NACK.UPDATE_TOO_LARGE, NACK.UPDATE_MISMATCH]
           reply(code, !terminal.includes(code))
