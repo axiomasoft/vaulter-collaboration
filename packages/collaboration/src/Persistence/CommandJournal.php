@@ -17,6 +17,7 @@ use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\Drain\DrainState;
 use Vaulter\Collaboration\RoomOwnership;
+use Vaulter\Configuration\IdsOptions;
 use Vaulter\Contracts\Observability\TraceRecorder;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Access\CollaborationAccessPolicy;
@@ -72,10 +73,10 @@ final readonly class CommandJournal
 
         return $this->db->transaction(function () use ($scope, $key, $proposal, $digest, $generation, $schema, $readPosition, $intent, $fingerprint, $capturedTraceparent, $recordStaleIntent): array {
             $doc = $this->state->lock($scope->resourceId);
-            $writable = $this->authorize($scope);
+            $writable = $this->authorize($scope, $doc);
             $existing = $this->scope($scope)->where('command_id', $key)->lockForUpdate()->first();
             if ($existing !== null) {
-                if ($this->fingerprint($existing) !== $fingerprint) {
+                if (!self::matchesDocument($existing, $doc) || $this->fingerprint($existing) !== $fingerprint) {
                     throw new RoomWriteConflict('key_conflict');
                 }
 
@@ -154,7 +155,28 @@ final readonly class CommandJournal
         string $proposal,
         string $digest,
     ): ?array {
-        if ($tenant === '' || strlen($tenant) > 64) {
+        $record = $this->officeCommand($tenant, $project, $subject, $resource, $document, $generation, $command, $proposal, $digest);
+
+        return isset($record['finalized_at']) ? $record : null;
+    }
+
+    /**
+     * Read one previously bound Office route without exposing intent, actor data or journal tables.
+     *
+     * @return array{state: 'running'}|array{state: string, receipt_id: ?string, rejection_code: ?string, generation: int, to_seq: ?int, finalized_at: string}|null
+     */
+    public function officeCommand(
+        string $tenant,
+        string $project,
+        string $subject,
+        string $resource,
+        string $document,
+        int $generation,
+        string $command,
+        string $proposal,
+        string $digest,
+    ): ?array {
+        if (!$this->acceptsTenantKey($tenant)) {
             return null;
         }
         $row = $this->table()->useWritePdo()->where([
@@ -166,13 +188,33 @@ final readonly class CommandJournal
             'generation' => $generation,
             'command_id' => $command,
             'proposal_id' => $proposal,
-        ])->whereIn('state', ['committed', 'rejected'])
-            ->first(['state', 'receipt_id', 'rejection_code', 'generation', 'to_seq', 'finalized_at', 'proposal_digest']);
+        ])->whereIn('state', ['running', 'committed', 'rejected'])
+            ->first([
+                'tenant_id', 'project_scope', 'effective_subject', 'resource_id', 'document_id',
+                'command_id', 'proposal_id', 'state', 'receipt_id', 'rejection_code', 'generation',
+                'to_seq', 'finalized_at', 'proposal_digest',
+            ]);
+        if ($row === null
+            || Identity::stringify($row->tenant_id) !== $tenant
+            || $row->project_scope !== $project
+            || $row->effective_subject !== $subject
+            || Identity::stringify($row->resource_id) !== $resource
+            || Identity::stringify($row->document_id) !== $document
+            || $row->command_id !== $command
+            || $row->proposal_id !== $proposal) {
+            return null;
+        }
         $storedDigest = $row->proposal_digest ?? null;
         if (is_resource($storedDigest)) {
             $storedDigest = stream_get_contents($storedDigest);
         }
-        if ($row === null || !is_string($row->state) || ($row->receipt_id !== null && !is_string($row->receipt_id)) || ($row->rejection_code !== null && !is_string($row->rejection_code)) || !is_string($row->finalized_at) || !is_string($storedDigest) || !hash_equals($digest, bin2hex($storedDigest))) {
+        if (!is_string($storedDigest) || !hash_equals($digest, bin2hex($storedDigest))) {
+            return null;
+        }
+        if ($row->state === 'running') {
+            return ['state' => 'running'];
+        }
+        if (!is_string($row->state) || ($row->receipt_id !== null && !is_string($row->receipt_id)) || ($row->rejection_code !== null && !is_string($row->rejection_code)) || !is_string($row->finalized_at)) {
             return null;
         }
 
@@ -190,11 +232,11 @@ final readonly class CommandJournal
     public function status(CommandActor $scope, string $key): ?array
     {
         return $this->db->transaction(function () use ($scope, $key): ?array {
-            $this->state->lock($scope->resourceId);
-            $this->authorize($scope);
+            $doc = $this->state->lock($scope->resourceId);
+            $this->authorize($scope, $doc);
             $row = $this->scope($scope)->where('command_id', $key)->first();
 
-            if ($row === null) {
+            if ($row === null || !self::matchesDocument($row, $doc)) {
                 return null;
             }
             if ($row->state === 'committed' && is_string($row->receipt_id) && $row->receipt_id !== '') {
@@ -214,9 +256,9 @@ final readonly class CommandJournal
 
         return $this->db->transaction(function () use ($scope, $receipt): array {
             $doc = $this->state->lock($scope->resourceId);
-            $this->authorize($scope);
+            $this->authorize($scope, $doc);
             $row = $this->scope($scope)->where('receipt_id', $receipt)->first();
-            if ($row === null || $doc->documentId !== Identity::stringify($row->document_id)) {
+            if ($row === null || !self::matchesDocument($row, $doc)) {
                 throw NodeNotFoundException::forId($scope->resourceId);
             }
             if ($row->evidence === null || LogTables::time($row->evidence_expires_at, 'UTC')?->greaterThan($this->tables->leaseClock()) !== true) {
@@ -241,7 +283,7 @@ final readonly class CommandJournal
         if ($result !== null) {
             $this->db->transaction(function () use ($scope, $result): void {
                 $doc = $this->state->lock($scope->resourceId);
-                $this->authorize($scope);
+                $this->authorize($scope, $doc);
                 $this->rooms->assertGeneration($doc, $result['generation']);
             });
         }
@@ -258,9 +300,9 @@ final readonly class CommandJournal
 
         return $this->db->transaction(function () use ($scope, $receipt): ?array {
             $doc = $this->state->lock($scope->resourceId);
-            $this->authorize($scope);
+            $this->authorize($scope, $doc);
             $row = $this->scope($scope)->where('receipt_id', $receipt)->first();
-            if ($row === null || $doc->documentId !== Identity::stringify($row->document_id)) {
+            if ($row === null || !self::matchesDocument($row, $doc)) {
                 return null;
             }
 
@@ -280,7 +322,7 @@ final readonly class CommandJournal
             if ($doc->writeMode !== 'journal') {
                 return null;
             }
-            $this->authorize($scope);
+            $this->authorize($scope, $doc);
             $head = $this->rooms->head($doc);
             if ($head === null ? !$this->options->strictProfile() : $head->profile !== 'strict') {
                 return null;
@@ -377,6 +419,7 @@ final readonly class CommandJournal
         }
 
         $intent = self::json($row->intent);
+        $this->storedScope($row, $doc, $intent);
 
         return $this->result($row, $intent) + ['intent' => $intent['operation']];
     }
@@ -403,9 +446,9 @@ final readonly class CommandJournal
                 || $doc->documentId !== Identity::stringify($row->document_id)) {
                 throw new RoomWriteConflict('key_conflict');
             }
-            $scope = $this->storedScope($row);
+            $scope = $this->storedScope($row, $doc, self::json($row->intent));
             if ($row->state !== 'running') {
-                $this->authorize($scope);
+                $this->authorize($scope, $doc);
 
                 return $this->replay($row);
             }
@@ -418,7 +461,7 @@ final readonly class CommandJournal
                 throw new RoomWriteConflict('base_moved');
             }
             try {
-                if (!$this->authorize($scope)) {
+                if (!$this->authorize($scope, $doc)) {
                     $reject = 'edit_revoked';
                 }
             } catch (NodeNotFoundException|PermissionDeniedException) {
@@ -465,8 +508,11 @@ final readonly class CommandJournal
         });
     }
 
-    private function authorize(CommandActor $scope): bool
+    private function authorize(CommandActor $scope, LockedDocumentState $doc): bool
     {
+        if ($scope->tenant !== $doc->tenantId || $scope->driveId !== $doc->driveId || $scope->resourceId !== $doc->nodeId) {
+            throw NodeNotFoundException::forId($scope->resourceId);
+        }
         $user = $this->container->make(HostUserResolver::class)->find($scope->principal);
         if ($user === null) {
             throw NodeNotFoundException::forId($scope->resourceId);
@@ -481,9 +527,9 @@ final readonly class CommandJournal
         return $result->grant->mode === CollaborationMode::Write;
     }
 
-    private function storedScope(stdClass $row): CommandActor
+    /** @param array<array-key, mixed> $intent */
+    private function storedScope(stdClass $row, LockedDocumentState $doc, array $intent): CommandActor
     {
-        $intent = self::json($row->intent);
         $type = $intent['principal_type'] ?? null;
         $id = Identity::key($intent['principal_id'] ?? null);
         $tenant = $intent['tenant'] ?? null;
@@ -491,11 +537,23 @@ final readonly class CommandJournal
         $project = $row->project_scope;
         $subject = $row->effective_subject;
         if (!is_string($type) || $id === null || !array_key_exists('tenant', $intent)
-            || ($tenant !== null && !is_string($tenant)) || !is_string($drive) || !is_string($project) || !is_string($subject)) {
+            || $tenant !== $doc->tenantId || $drive !== $doc->driveId
+            || !self::matchesDocument($row, $doc)
+            || !is_string($project) || !is_string($subject)) {
             throw new LogicException('Invalid stored collaboration command scope.');
         }
 
         return new CommandActor(new ActorRef($type, $id), $tenant, $project, $subject, $drive, Identity::stringify($row->resource_id));
+    }
+
+    private static function matchesDocument(stdClass $row, LockedDocumentState $doc): bool
+    {
+        // SQL collations and numeric casts can equate different opaque host keys.
+        $tenant = is_int($row->tenant_id) ? (string) $row->tenant_id : $row->tenant_id;
+
+        return $tenant === $doc->tenantId
+            && Identity::stringify($row->resource_id) === $doc->nodeId
+            && Identity::stringify($row->document_id) === $doc->documentId;
     }
 
     private static function redactOperation(stdClass $row): string
@@ -504,6 +562,27 @@ final readonly class CommandJournal
         unset($identity['operation']);
 
         return json_encode($identity, JSON_THROW_ON_ERROR);
+    }
+
+    private function acceptsTenantKey(string $tenant): bool
+    {
+        if ($tenant === '' || strlen($tenant) > 64) {
+            return false;
+        }
+        $kind = $this->container->make(IdsOptions::class)->hostKeys;
+        if ($kind === 'bigint') {
+            $max = in_array($this->db->connection()->getDriverName(), ['mysql', 'mariadb'], true)
+                ? '18446744073709551615' : '9223372036854775807';
+
+            return preg_match('/\A(?:0|[1-9][0-9]*)\z/', $tenant) === 1
+                && (strlen($tenant) < strlen($max) || (strlen($tenant) === strlen($max) && strcmp($tenant, $max) <= 0));
+        }
+
+        return match ($kind) {
+            'uuid' => Str::isUuid($tenant),
+            'ulid' => Str::isUlid($tenant),
+            default => true,
+        };
     }
 
     private function table(): Builder
