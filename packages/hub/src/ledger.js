@@ -93,7 +93,7 @@ export function verdictOf(result) {
  * the token of the connection that sent it; a server record may resolve a current writer's token
  * on every cycle, null = none now). `events` receives what the hub tells clients and rooms:
  * acked(entry, ack), failed(entry, failure), dropped(entry, failure), epochMismatch(documentName,
- * generation), documentGone(documentName), forbidden(entry), unauthorized(entry),
+ * generation), documentGone(documentName, entry), forbidden(entry), unauthorized(entry),
  * protocolMismatch(failure), changed().
  */
 export function createLedger({
@@ -378,7 +378,7 @@ export function createLedger({
         for (const candidate of dropped) {
           emit('dropped', candidate, failure)
         }
-        emit('documentGone', documentName)
+        emit('documentGone', documentName, entry)
         emit('changed')
         continue
       }

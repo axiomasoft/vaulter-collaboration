@@ -511,8 +511,8 @@ export function createPersistence({
     append: (entry, { token, timeoutMs }) => {
       const traceparent = entry.traceparent === undefined ? activeTraceparent() : normalizeTraceparent(entry.traceparent)
       const opts = { ...backendOptions, timeoutMs, traceparent }
-      const sendAppend = () => backend.append({
-        token,
+      const submit = (credential) => backend.append({
+        token: credential,
         room: entry.documentName,
         generation: entry.generation,
         updateId: entry.updateId,
@@ -521,6 +521,15 @@ export function createPersistence({
         origin: entry.origin,
         seedStateVersion: entry.seedStateVersion,
       }, opts)
+
+      const sendAppend = async () => {
+        const result = await submit(token)
+        // A server-side change may have used a now-invisible writer. Only server
+        // changes can switch credentials, and only to a currently connected writer.
+        if (result.status !== 404 || entry.origin !== 'server') return result
+        const current = writerToken(entry.documentName, token)
+        return current ? submit(current) : result
+      }
 
       return traceparent ? withTraceparent(traceparent, sendAppend) : withoutTraceContext(sendAppend)
     },
@@ -553,7 +562,18 @@ export function createPersistence({
         diverged(entry, failure)
       },
       epochMismatch: (documentName) => fence(documentName, EPOCH_CHANGED),
-      documentGone: (documentName) => fence(documentName, DOCUMENT_GONE),
+      documentGone: (documentName, entry) => {
+        // A 404 applies to the author of the refused attempt. Other readers must
+        // refresh their own grant before discarding any local branches.
+        if (rooms.get(documentName)?.generation !== entry.generation) return
+        fenced.set(documentName, EPOCH_CHANGED)
+        for (const connection of allConnections(documentName)) {
+          const denied = entry.origin === 'client' && entry.connections.has(connection)
+            && entry.token === contextOf(connection)?.token
+          closeConnection(connection, denied ? DOCUMENT_GONE : EPOCH_CHANGED)
+        }
+        closeDirectConnections(documentName)
+      },
       forbidden: (entry) => entry.connections.forEach((connection) => closeConnection(connection, EDIT_REVOKED)),
       unauthorized: (entry) => entry.connections.forEach((connection) => closeConnection(connection, TOKEN_EXPIRED)),
       protocolMismatch: () => reportProtocolMismatch(),
@@ -671,11 +691,11 @@ export function createPersistence({
   }
 
   /** A connected writer's token for a server change; re-read on every cycle, so it is a current one. */
-  function writerToken(documentName) {
+  function writerToken(documentName, excluded = null) {
     if (typeof serverToken === 'function') {
       const token = serverToken(documentName)
 
-      if (token) {
+      if (token && token !== excluded) {
         return token
       }
     }
@@ -683,7 +703,7 @@ export function createPersistence({
     const now = clock() / 1000
 
     for (const { context } of writers.get(documentName)?.values() ?? []) {
-      if (context?.token && (typeof context.exp !== 'number' || context.exp > now)) {
+      if (context?.token && context.token !== excluded && (typeof context.exp !== 'number' || context.exp > now)) {
         return context.token
       }
     }

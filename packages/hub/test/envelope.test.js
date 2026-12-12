@@ -368,3 +368,14 @@ for (const disconnect of [false, true]) {
     assert.equal(connection.of('ack').length, disconnect ? 0 : 1)
   })
 }
+
+test('buffered 404 ends the denied writer only and lets peers retire drafts before reauthorization', async (t) => {
+  const room = await loadedRoom(t, { handlers: { append: () => problem(404, 'node_not_found') } })
+  const denied = await room.connect()
+  const other = await room.connect(writerContext({ token: 'other', userId: '2' }))
+  await room.sendEnvelope(denied, envelope(clientUpdate(room.document, 'not accepted')))
+  await room.persistence.ledger.flush()
+  assert.deepEqual(denied.closed, [{ code: 4404, reason: 'document_gone' }])
+  assert.deepEqual(other.closed, [EPOCH_CHANGED])
+  assert.equal(room.persistence.isFenced(ROOM), true)
+})

@@ -352,11 +352,11 @@ test('a 404 drops the document\'s records and reports it gone', async (t) => {
   t.after(() => mock.close())
   const { ledger, seen } = ledgerFor(mock)
 
-  ledger.enqueue(record())
+  const denied = ledger.enqueue(record())
   ledger.enqueue(record())
   await ledger.flush(ROOM)
 
-  assert.deepEqual(seen.documentGone, [[ROOM]])
+  assert.deepEqual(seen.documentGone, [[ROOM, denied]])
   assert.equal(ledger.pendingCount(ROOM), 0)
 })
 
