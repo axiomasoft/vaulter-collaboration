@@ -179,9 +179,12 @@ final readonly class RoomOwnership
     public function assertBrowser(LockedDocumentState $document, int|string|null $tenant, string $subject, string $session, int $id): void
     {
         $this->assertDocumentTenant($document, $tenant);
-        if ($id < 0x80000000 || !$this->clientIds($document)->where([
-            'tenant_id' => $this->tenantKey($tenant), 'effective_subject' => $subject, 'session_id' => $session, 'client_id' => $id, 'writer_kind' => 'browser',
-        ])->exists()) {
+        $row = $id >= 0x80000000
+            ? $this->clientIds($document)->where([
+                'tenant_id' => $this->tenantKey($tenant), 'effective_subject' => $subject, 'session_id' => $session, 'client_id' => $id, 'writer_kind' => 'browser',
+            ])->first(['tenant_id', 'effective_subject'])
+            : null;
+        if ($row === null || !$this->tenantMatches($row->tenant_id, $tenant) || $row->effective_subject !== $subject) {
             throw new RoomWriteConflict('client_id_conflict');
         }
     }

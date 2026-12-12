@@ -189,8 +189,19 @@ final readonly class CommandJournal
             'command_id' => $command,
             'proposal_id' => $proposal,
         ])->whereIn('state', ['running', 'committed', 'rejected'])
-            ->first(['tenant_id', 'state', 'receipt_id', 'rejection_code', 'generation', 'to_seq', 'finalized_at', 'proposal_digest']);
-        if ($row === null || Identity::stringify($row->tenant_id) !== $tenant) {
+            ->first([
+                'tenant_id', 'project_scope', 'effective_subject', 'resource_id', 'document_id',
+                'command_id', 'proposal_id', 'state', 'receipt_id', 'rejection_code', 'generation',
+                'to_seq', 'finalized_at', 'proposal_digest',
+            ]);
+        if ($row === null
+            || Identity::stringify($row->tenant_id) !== $tenant
+            || $row->project_scope !== $project
+            || $row->effective_subject !== $subject
+            || Identity::stringify($row->resource_id) !== $resource
+            || Identity::stringify($row->document_id) !== $document
+            || $row->command_id !== $command
+            || $row->proposal_id !== $proposal) {
             return null;
         }
         $storedDigest = $row->proposal_digest ?? null;
