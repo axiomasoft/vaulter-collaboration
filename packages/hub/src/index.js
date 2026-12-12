@@ -330,6 +330,7 @@ export function createHooks({ backend = backendModule, log = console, persistenc
     if (strict && !store.strictCapable) {
       throw Object.assign(new Error(HANDOFF.reason), HANDOFF)
     }
+    const editRevoked = claims.scope === 'write' && result.mode === 'ro'
     const readOnly = claims.scope !== 'write' || result.mode !== 'rw' || protocol !== CLIENT_PROTOCOL || (strict && clientSession === null)
 
     // v4 hands the per-connection settings as connectionConfig; older payloads as connection. Set
@@ -341,7 +342,7 @@ export function createHooks({ backend = backendModule, log = console, persistenc
     }
 
     // The expiry timer and the renewal are armed once the live connection is known (connected).
-    return { token, room: documentName, mode: readOnly && strict ? 'ro' : claims.scope === 'read' ? 'ro' : result.mode, readOnly, protocol, userId: claims.sub, principal: { type: claims.sub_type, id: claims.sub }, binding: { protocol: claims.protocol, stateFormat: claims.state_format, schemaVersion: claims.schema_version, generation: claims.generation }, exp, tenant, controlMark, ...(claims.permissions_version && typeof claims.permissions_version === 'object' ? { permissionsVersion: claims.permissions_version } : {}), ...(strict ? { profile: 'strict' } : {}), ...(clientSession ? { clientSession } : {}), ...(claims.session_id ? { sessionId: claims.session_id } : {}), ...(traceparent ? { traceparent } : {}) }
+    return { token, room: documentName, mode: readOnly && strict ? 'ro' : claims.scope === 'read' ? 'ro' : result.mode, readOnly, protocol, userId: claims.sub, principal: { type: claims.sub_type, id: claims.sub }, binding: { protocol: claims.protocol, stateFormat: claims.state_format, schemaVersion: claims.schema_version, generation: claims.generation }, exp, tenant, controlMark, ...(editRevoked ? { editRevoked } : {}), ...(claims.permissions_version && typeof claims.permissions_version === 'object' ? { permissionsVersion: claims.permissions_version } : {}), ...(strict ? { profile: 'strict' } : {}), ...(clientSession ? { clientSession } : {}), ...(claims.session_id ? { sessionId: claims.session_id } : {}), ...(traceparent ? { traceparent } : {}) }
   }
 
   /**

@@ -50,7 +50,7 @@ afterEach(() => {
 })
 
 describe('Recovery across superseded or incompatible renewals', () => {
-  it.each([401, 403])('ignores a stale %i but clears pending and stored edits on current denial', async (status) => {
+  it.each([401, 403, 404])('ignores a stale %i but clears pending and stored edits on current denial', async (status) => {
     storage()
     let reject!: (error: Error) => void
     const denied = Object.assign(new Error('denied'), { status })
@@ -199,5 +199,36 @@ describe('Recovery across superseded or incompatible renewals', () => {
     await review.discardDraft()
     expect(review.draft.value).toBeNull()
     if (stored) expect(await storedTexts()).toEqual([])
+  })
+})
+
+describe('Live role changes', () => {
+  it('detaches an optimistic branch on Edit loss and hides it on View loss', async () => {
+    const { vm, hubs, edit } = editor(vi.fn().mockResolvedValueOnce(writable).mockResolvedValue(hocuspocusSession({ mode: 'read' })))
+    await vm.connect()
+    hubs[0].setConnected(true)
+    edit('unaccepted')
+    hubs[0].say({ t: 'access', mode: 'read', reason: 'edit_revoked' })
+    expect(vm.readOnly.value).toBe(true)
+    await flush()
+    hubs[1].setConnected(true)
+    expect(hubs[1].sent).toEqual([])
+    expect(inspectDraft(vm.draft.value!).text).toBe('unaccepted')
+    expect(vm.doc.value.getText('t').toString()).toBe('')
+    hubs[1].end('document_gone')
+    expect(vm.draft.value).toBeNull()
+    expect(vm.connected.value).toBe(false)
+    expect(vm.readOnly.value).toBe(true)
+  })
+
+  it('keeps a clean reader subscribed and rejects further local sends', async () => {
+    const { vm, hubs, edit } = editor(vi.fn().mockResolvedValue(writable))
+    await vm.connect()
+    hubs[0].setConnected(true)
+    hubs[0].say({ t: 'access', mode: 'read', reason: 'edit_revoked' })
+    edit('ignored')
+    expect(vm.connected.value).toBe(true)
+    expect(vm.readOnly.value).toBe(true)
+    expect(hubs[0].sent).toEqual([])
   })
 })

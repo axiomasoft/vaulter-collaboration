@@ -1218,6 +1218,9 @@ export function createPersistence({
         } else if (['stale_owner', 'owner_busy'].includes(code)) {
           fence(documentName, HANDOFF)
           void strictRooms.close(room.strict)
+        } else if (failure?.status === 404) {
+          // A disappearing View grant is indistinguishable from a missing document.
+          closeConnection(connection, DOCUMENT_GONE)
         } else if (failure?.status === 401 || failure?.status === 403) {
           closeConnection(connection, failure.status === 401 ? TOKEN_EXPIRED : FORBIDDEN)
         } else {

@@ -211,6 +211,14 @@ export function createRevocation({
     scheduleRenewal(entry, expiresInMs - leadMs)
   }
 
+  function notifyReader(connection) {
+    try {
+      connection?.sendStateless?.(JSON.stringify({ t: 'access', mode: 'read', reason: 'edit_revoked' }))
+    } catch {
+      // The server already enforces the lower grant even when the socket is gone.
+    }
+  }
+
   /** read: the connection keeps receiving the room's updates, and nothing it writes is taken. */
   function downgrade(entry, why) {
     if (entry.access !== ACCESS.WRITE) {
@@ -223,7 +231,8 @@ export function createRevocation({
     stats.downgraded += 1
     enforceReadOnly(entry)
     persistence?.demote?.(entry.connection)
-    log.info?.(`Vaulter collab hub: a connection of ${entry.documentName} is read-only now (${why})`)
+    notifyReader(entry.connection)
+    log.info?.(`Vaulter collab hub: a connection is read-only now (edit_revoked, ${why})`)
   }
 
   function enforceReadOnly(entry) {
@@ -279,6 +288,14 @@ export function createRevocation({
   function applyRenewal(entry, renewed) {
     const context = entry.context
 
+    const scope = renewed.scope === ACCESS.WRITE || renewed.scope === ACCESS.READ
+      ? renewed.scope
+      : (renewed.mode === 'rw' ? ACCESS.WRITE : ACCESS.READ)
+
+    // Control may have demoted this socket while PHP was processing its renewal.
+    // The existing expiry remains armed. A new write grant requires a new admission.
+    if (entry.access === ACCESS.READ && scope === ACCESS.WRITE) return
+
     context.token = renewed.token
     context.exp = renewed.exp
 
@@ -291,10 +308,6 @@ export function createRevocation({
 
     registry.renewed(entry)
     stats.renewals += 1
-
-    const scope = renewed.scope === ACCESS.WRITE || renewed.scope === ACCESS.READ
-      ? renewed.scope
-      : (renewed.mode === 'rw' ? ACCESS.WRITE : ACCESS.READ)
 
     if (scope === ACCESS.READ) {
       downgrade(entry, 'renewal')
@@ -501,7 +514,9 @@ export function createRevocation({
       throw Object.assign(new Error(close.reason), { code: close.code, reason: close.reason })
     }
     if (result?.access !== ACCESS.WRITE) {
+      const lostEdit = context.mode === 'rw'
       enforceReadOnly({ context, connection })
+      if (lostEdit) context.editRevoked = true
     }
 
     return { stale: true, rechecked: true, access: result?.access ?? ACCESS.READ }
@@ -516,6 +531,7 @@ export function createRevocation({
     const entry = registry.register({ connection, context, documentName })
 
     arm(entry)
+    if (live(entry) && entry.access === ACCESS.READ && context?.editRevoked) notifyReader(connection)
 
     if (live(entry) && entry.access !== ACCESS.NONE && registry.controlledSince(entry, context?.controlMark)) {
       run(recheck([entry]))

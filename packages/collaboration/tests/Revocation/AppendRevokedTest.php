@@ -12,6 +12,7 @@ use Vaulter\Collaboration\Tests\Support\Revocation;
 use Vaulter\Drive\Access\AccessInvalidation;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Data\Access\GrantInput;
+use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Models\Access\NodeGrant;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
@@ -122,4 +123,29 @@ it('rechecks live authority after the room was opened and preserves the ACKed lo
     expect(Hub::aggregate($this->node)->syncState?->collab_state)->toBe('accepted')
         ->and(Compaction::seqs($this->node))->toBe([])
         ->and(Compaction::marker($this->node))->toBe([null, null]);
+});
+
+it('fences a prepared append, renews and reopens as reader, then removes View', function (): void {
+    $room = Hub::room($this->node);
+    $token = $this->token;
+    $reader = $this->drive->access()->grant($this->node->getKey(), new GrantInput(subject: Revocation::subject(), role: RoleRegistry::READER));
+    Hub::call('append', Hub::seedBody($this->node, 'accepted'), $token)->assertOk()->assertJsonPath('seq', 1);
+    $call = app(CollaborationCallResolver::class)->verifyToken($token);
+    $hub = app(CollaborationHub::class);
+    $opened = $hub->open($call, $room);
+    $pending = new UpdateEnvelope(0, (string) Str::uuid(), 'pending', hash('sha256', 'pending'), 'client');
+
+    $this->drive->access()->revoke($this->folder->id, $this->grant);
+    expect(fn () => $hub->append($opened, $call, $pending))->toThrow(PermissionDeniedException::class);
+    $renewed = Hub::call('renew', ['room' => $room], $token)->assertOk()->assertJsonPath('scope', 'read')->json('token');
+    foreach ([$token, $renewed] as $credential) {
+        Hub::call('authenticate', ['room' => $room], $credential)->assertOk()->assertJsonPath('mode', 'ro');
+        Hub::call('append', Hub::appendBody($this->node, 'pending'), $credential)->assertForbidden();
+        Hub::call('load', ['room' => $room], $credential)->assertOk()->assertJsonPath('head_seq', 1)->assertJsonCount(1, 'tail');
+    }
+    $this->drive->access()->revoke($this->node->getKey(), $reader->id);
+    expect(fn () => $hub->loadLog($opened, $call))->toThrow(NodeNotFoundException::class);
+    Hub::call('renew', ['room' => $room], $renewed)->assertNotFound()->assertJsonMissingPath('token');
+    Hub::call('load', ['room' => $room], $renewed)->assertNotFound()->assertJsonMissingPath('tail');
+    expect(Compaction::seqs($this->node))->toBe([1]);
 });

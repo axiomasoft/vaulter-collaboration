@@ -237,3 +237,24 @@ test('forwards the bound session ID in the signed renewal body', async (t) => {
   const expected = crypto.createHmac('sha256', 'test-signing-key').update(`${timestamp}.${request.body}`).digest('hex')
   assert.equal(request.headers['X-Vaulter-Collab-Signature'], expected)
 })
+
+test('a late write renewal cannot reverse a role downgrade or send a stale token to the editor', async (t) => {
+  const renewal = Promise.withResolvers()
+  const backend = renewing(() => renewal.promise)
+  const { time, connect, revocation } = hub(t, { backend })
+  const { connection, context, entry } = connect()
+  const original = context.token
+  const pending = revocation.renew(entry)
+  backend.recheck = async () => ({ ok: true, results: [{ id: entry.id, access: 'read' }] })
+  await revocation.recheck([entry])
+  renewal.resolve(renewed(time))
+  await pending
+  assert.equal(context.token, original)
+  assert.equal(revocation.mayWrite(connection), false)
+  assert.deepEqual(connection.of('token_refresh'), [])
+  assert.deepEqual(connection.of('access'), [{ t: 'access', mode: 'read', reason: 'edit_revoked' }])
+
+  backend.recheck = async () => ({ ok: true, results: [{ id: entry.id, access: 'none', reason: 'gone' }] })
+  await revocation.recheck([entry])
+  assert.deepEqual(connection.closed, [{ code: 4404, reason: 'document_gone' }])
+})

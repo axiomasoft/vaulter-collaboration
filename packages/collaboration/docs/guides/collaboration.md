@@ -364,12 +364,19 @@ node move/trash/restore/purge, drive archive/unarchive/delete); a host reports a
 `AccessInvalidation::changed()`. The collaboration module increments a monotonic permission version for the drive
 (or `global`) in the same transaction, and:
 
-- every **append** checks the rights now; revoked writers get `403` at once;
+- every **append** rechecks permissions under the document lock. Losing Edit returns `403`. Losing View hides the document with `404`.
 - the hub **renews** a token before it expires (`VAULTER_COLLAB_RENEW_BEFORE_MS`, default 60 s); a renewal checks the rights
   again — a writer who lost `Edit` is renewed read-only, anyone without `View` is refused and the connection closes;
 - with `control.transport` set to `redis` or `http`, an ephemeral consumer sends a **control message** to the hubs, which
-  recheck the connections of that drive (`none` → closed `4403`, `read` → read-only, `write` → unchanged). The check covers
+  recheck the connections of that drive (`none` → closed with the reason code, `read` → read-only, `write` → unchanged). The check covers
   sync step 2, y-protocols updates and stateless envelopes. A control message is never replayed after a re-enable.
+
+A downgrade sends `{"t":"access","mode":"read","reason":"edit_revoked"}` only to the affected
+socket. The editor disables input and keeps a clean reader connected. With unacknowledged edits, it
+detaches the draft before refreshing its grant and loading the authoritative document. A late write
+renewal cannot undo a downgrade. A connection that loses View closes (`4404 document_gone` for hidden
+or missing content). Vue then drops the visible document and clears drafts for this identity and node.
+Diagnostics use the change reason and outcome without document text or room credentials.
 
 **Exposure bound.** If a control message is lost (or `control.transport` is `none`), a revoked writer is stopped no later than
 `hub.token_ttl + hub.clock_skew` after their last token was issued — **330 s** with the defaults. Renewal does not extend it

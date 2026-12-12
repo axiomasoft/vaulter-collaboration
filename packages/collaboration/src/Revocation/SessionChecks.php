@@ -62,11 +62,15 @@ final readonly class SessionChecks
             throw PermissionDeniedException::forAbility(Ability::View->value);
         }
 
-        $opened = $this->hub->open($call, $room);
-        if ($opened->ability === null) {
+        try {
+            $opened = $this->hub->open($call, $room);
+            if ($opened->ability === null) {
+                throw PermissionDeniedException::forAbility(Ability::View->value);
+            }
+        } catch (NodeNotFoundException|NotADocumentException|PermissionDeniedException $failure) {
             $this->metrics->counter(name: 'vaulter_collab_token_renewals_total', labels: ['outcome' => 'denied']);
 
-            throw PermissionDeniedException::forAbility(Ability::View->value);
+            throw $failure;
         }
 
         $minted = $this->tokens->mint(

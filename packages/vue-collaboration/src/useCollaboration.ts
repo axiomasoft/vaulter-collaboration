@@ -302,13 +302,13 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     await draftWork
   }
 
-  function revokeAccess(): void {
+  function revokeAccess(clearDocument = false): void {
     sessionReadOnly.value = true
     draftRevision += 1
     draft.value = null
     waitingDrafts.length = 0
     persistDraft(store => store.clear())
-    if (queue?.pendingCount) resetDoc(false)
+    if (clearDocument || queue?.pendingCount) resetDoc(false)
   }
 
   function refreshStatus(): void {
@@ -369,7 +369,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     } catch (caught) {
       if (mine !== generation) return null
       const httpStatus = (caught as { status?: unknown })?.status
-      if (httpStatus === 401 || httpStatus === 403) revokeAccess()
+      if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) revokeAccess(true)
       if (caught instanceof CollaborationCompatibilityError) stopIncompatibleSession()
       error.value = caught
       refreshStatus()
@@ -500,6 +500,16 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
 
         // The transport forwards an accepted strict binding before unlocking the writer.
         if (parsed?.t === 'binding') return
+        if (parsed?.t === 'access' && parsed.mode === 'read') {
+          if (sessionReadOnly.value) return
+          updates.bind({ send: live.sendStateless, remoteOrigin: live.provider.remoteOrigin, readOnly: true })
+          sessionReadOnly.value = true
+          live.readOnly = true
+          session.value = { ...resolved, mode: 'read' }
+          // Keep the clean reader connected. An optimistic branch must be detached before resync.
+          if (updates.pendingCount > 0) reopen('write_revoked')
+          return
+        }
         if (parsed?.t === 'status' && !sessionReadOnly.value) {
           // A strict head can outlive the PHP setting. Older Hubs send status without a profile or binding.
           const binding = resolved.options.writer_binding === true
@@ -555,13 +565,14 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     }
   }
 
-  function reopen(end: CollaborationEnd, issue?: CollaborationCompatibilityError): void {
+  function reopen(end: CollaborationEnd | 'write_revoked', issue?: CollaborationCompatibilityError): void {
     const previousRoom = session.value?.options.room
     const previousGeneration = session.value?.generation
     const mine = ++generation
     teardown()
     const identityRefused = end === 'forbidden' || end === 'unauthorized'
-    if (identityRefused) revokeAccess()
+    if (identityRefused || end === 'document_gone') revokeAccess(end === 'document_gone')
+    if (end === 'write_revoked') resetDoc()
     if (end === 'epoch_changed') {
       freshDocPending.value = true
       resetDoc()
