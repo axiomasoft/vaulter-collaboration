@@ -145,14 +145,16 @@ it('does not return a replacement ticket to the previous operator during a drain
     $node = (string) $this->node->getKey();
     Compaction::append($this->node, 'first');
     $replacement = null;
+    // request() below drains again and re-enters this waiter; the flag ends that nested wait.
+    $reentered = false;
     $waiter = Mockery::mock(DrainWaiter::class);
-    $waiter->shouldReceive('wait')->twice()->andReturnUsing(function () use ($next, $node, &$replacement): bool {
-        if ($replacement !== null) {
+    $waiter->shouldReceive('wait')->twice()->andReturnUsing(function () use ($next, $node, &$replacement, &$reentered): bool {
+        if ($reentered) {
             return false;
         }
+        $reentered = true;
         FakeHub::compact();
         Compaction::append($this->node, 'later');
-        $replacement = [];
         $replacement = app(CheckpointMonitor::class)->request($next, $node);
 
         return true;

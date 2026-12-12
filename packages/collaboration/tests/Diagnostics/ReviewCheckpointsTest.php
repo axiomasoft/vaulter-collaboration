@@ -52,7 +52,7 @@ it('does not open a review on stale selection, forged receipt or changed generat
     expect($this->review->prepare($this->actor, $wrong)->status)->toBe('invalid_receipt');
     $original = $this->review->prepare($this->actor, $this->target);
     Compaction::append($this->node, 'later paragraph');
-    $fail = static fn () => throw new LogicException('Opened a stale review.');
+    $fail = static fn (): never => throw new LogicException('Opened a stale review.');
     expect($this->review->accept($this->actor, $this->target, $original->revisionId, 1, $fail)->status)->toBe('waiting');
     $new = $this->review->prepare($this->actor, $this->target);
     expect($new->status)->toBe('selection_required')->and($new->coveredThrough)->toBe(2)
