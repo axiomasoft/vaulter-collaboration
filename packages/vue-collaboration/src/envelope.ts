@@ -37,6 +37,8 @@ export interface EnvelopeTransport {
   send: (message: string) => void
   /** The transaction origin the transport applies REMOTE changes with: such updates are not ours. */
   remoteOrigin?: unknown
+  /** A viewer or an editor on an unsupported schema cannot queue or replay local changes. */
+  readOnly?: boolean
 }
 
 /** Why the queue stopped taking edits. */
@@ -181,7 +183,7 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
   }
 
   function send(entry: QueuedUpdate): void {
-    if (transport === null || !ready || writesStopped || entry.rejected) {
+    if (transport === null || transport.readOnly || !ready || writesStopped || entry.rejected) {
       return
     }
     try {
@@ -219,7 +221,7 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
   }
 
   function onUpdate(update: Uint8Array, origin: unknown): void {
-    if (destroyed || failure !== null || update.byteLength === 0) {
+    if (destroyed || transport?.readOnly || failure !== null || update.byteLength === 0) {
       return
     }
     // A change the transport applied from the hub is the hub's already.

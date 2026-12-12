@@ -7,10 +7,11 @@ import {
   createEnvelopeQueue,
   DEFAULT_MAX_QUEUED_BYTES,
   toBase64,
+  uuidV4,
   type EnvelopeQueue,
   type EnvelopeQueueOptions,
 } from './envelope'
-import { fetchCollaborationSession, type CollaborationOptions } from './session'
+import { fetchCollaborationSession, type CollaborationOptions, type ResolvedCollaborationSession } from './session'
 import { deriveDurabilityEvidence, deriveStatus, type CollaborationEvidence } from './status'
 import {
   openCollaborationTransport,
@@ -50,7 +51,11 @@ export interface CollaborationOverlayEvent {
 /** Drafts are opt-in and scoped to the host identity, resource and retired generation. */
 function indexedDrafts({ tenant, actor }: DraftPersistenceOptions, resource: NodeId) {
   const prefix = [JSON.stringify(tenant), actor, resource]
-  const range = () => IDBKeyRange.bound([...prefix, 0], [...prefix, Number.MAX_SAFE_INTEGER])
+  // Include legacy [...prefix, generation] keys. New keys order branches within a generation
+  // and a per-capture UUID prevents two tabs writing in the same millisecond from colliding.
+  const range = () => IDBKeyRange.bound([...prefix, 0], [...prefix, []])
+  const keys = new WeakMap<CollaborationDraft, IDBValidKey>()
+  let sequence = 0
 
   async function run<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -73,10 +78,21 @@ function indexedDrafts({ tenant, actor }: DraftPersistenceOptions, resource: Nod
 
   return {
     async load(): Promise<CollaborationDraft | null> {
-      const cursor = await run('readonly', store => store.openCursor(range(), 'prev'))
-      return cursor?.value ?? null
+      const cursor = await run('readonly', store => store.openCursor(range()))
+      if (!cursor) return null
+      const draft: CollaborationDraft = cursor.value
+      keys.set(draft, cursor.primaryKey)
+      return draft
     },
-    save: (draft: CollaborationDraft) => run('readwrite', store => store.put(draft, [...prefix, draft.generation])),
+    async save(draft: CollaborationDraft): Promise<void> {
+      const key = [...prefix, draft.generation, draft.capturedAt ?? '', sequence++, uuidV4()]
+      await run('readwrite', store => store.add(draft, key))
+      keys.set(draft, key)
+    },
+    async discard(draft: CollaborationDraft): Promise<void> {
+      const key = keys.get(draft)
+      if (key !== undefined) await run('readwrite', store => store.delete(key))
+    },
     clear: () => run('readwrite', store => store.delete(range())),
   }
 }
@@ -103,11 +119,11 @@ export interface UseCollaborationReturn {
    * never copy the old document's content over.
    */
   doc: ShallowRef<YDoc>
-  /** The latest retired generation with unacknowledged edits, kept until disposal. */
+  /** The current draft for review. Later branches wait until the user resolves this one. */
   draft: Readonly<ShallowRef<CollaborationDraft | null>>
   /** Where retired drafts are stored ('indexeddb' | 'memory' | 'unavailable'). */
   draftPersistence: Readonly<Ref<'indexeddb' | 'memory' | 'unavailable'>>
-  /** Explicitly discard any retained retired draft (in memory and IndexedDB). */
+  /** Discard just the displayed draft and reveal the next one, if any. */
   discardDraft: () => Promise<void>
   awareness: ComputedRef<AwarenessLike | null>
   overlayEvents: (handler: (event: CollaborationOverlayEvent) => void) => () => void
@@ -152,9 +168,9 @@ export interface UseCollaborationReturn {
  *     destroyed, a new session is fetched and a NEW `Y.Doc` replaces `doc` — the old state is
  *     never merged into the restored document; `onEpochChanged` then lets the host re-read
  *     the content (and its ETag);
- *   - 4001 (token expired) and 4403 (the writer lost the right to write): a new session is
- *     fetched (read-only after 4403); the `Y.Doc` and the update queue are kept while the room
- *     is the same generation, so unacknowledged updates are sent again with their own ids;
+ *   - 4001 (token expired): resend pending updates with their original ids only after a
+ *     compatible write grant for the same room. A read grant retires pending edits for review.
+ *   - 4403 (access refused): clear local drafts and pending edits before requesting a new grant.
  *   - 4422 `store_refused` (the backend refused the state itself): NOT reopened — the same
  *     state would be refused again; `error` is set and the editor stays disconnected.
  *
@@ -168,6 +184,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
 
   const doc = shallowRef(new YDoc())
   const draft = shallowRef<CollaborationDraft | null>(null)
+  const waitingDrafts: CollaborationDraft[] = []
+  let draftRevision = 0
   const hasIndexedDb = typeof globalThis.indexedDB !== 'undefined'
   const draftPersistenceMode = ref<'indexeddb' | 'memory' | 'unavailable'>(
     options.draftPersistence ? (hasIndexedDb ? 'indexeddb' : 'unavailable') : 'memory',
@@ -259,11 +277,15 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     })
   }
 
-  function loadDraft(mine: number): void {
-    if (draft.value !== null) return
+  function loadDraft(mine: number, discarded?: CollaborationDraft): void {
+    if (!discarded && draft.value !== null) return
+    const revision = draftRevision
+    const canRestore = () => mine === generation && revision === draftRevision && draft.value === null
     persistDraft(async (store) => {
+      if (discarded) await store.discard(discarded)
+      if (!canRestore()) return
       const restored = await store.load()
-      if (mine === generation && draft.value === null && restored !== null) {
+      if (canRestore() && restored !== null) {
         draft.value = restored
         evidenceTick.value += 1
       }
@@ -271,10 +293,22 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   }
 
   async function discardDraft(): Promise<void> {
-    draft.value = null
+    const current = draft.value
+    if (!current) return
+    draftRevision += 1
+    draft.value = waitingDrafts.shift() ?? null
     evidenceTick.value += 1
-    persistDraft(store => store.clear())
+    loadDraft(generation, current)
     await draftWork
+  }
+
+  function revokeAccess(): void {
+    sessionReadOnly.value = true
+    draftRevision += 1
+    draft.value = null
+    waitingDrafts.length = 0
+    persistDraft(store => store.clear())
+    if (queue?.pendingCount) resetDoc(false)
   }
 
   function refreshStatus(): void {
@@ -312,7 +346,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   }
 
   /** The session for generation `mine`, or null when a newer connect()/reopen/disconnect() took over. */
-  async function resolveSession(mine: number): Promise<CollaborationSession | null> {
+  async function resolveSession(mine: number): Promise<ResolvedCollaborationSession | null> {
     if (mine === generation) {
       connecting.value = true
       error.value = null
@@ -322,22 +356,23 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       if (mine !== generation) {
         return null
       }
+      const wasReadOnly = sessionReadOnly.value
       session.value = resolved.session
       schemaOutdated.value = resolved.schemaOutdated
-      sessionReadOnly.value = resolved.readOnly
-      return resolved.session
+      // Do this before constructing a provider. Yjs also synchronizes the document independently
+      // of the envelope queue. Only the original writer's unconfirmed edits belong in a draft.
+      if (resolved.readOnly) sessionReadOnly.value = true
+      if (queue && ((wasReadOnly && !resolved.readOnly) || (resolved.readOnly && queue.pendingCount > 0))) {
+        resetDoc(!wasReadOnly)
+      }
+      return resolved
     } catch (caught) {
+      if (mine !== generation) return null
       const httpStatus = (caught as { status?: unknown })?.status
-      if (httpStatus === 401 || httpStatus === 403) {
-        draft.value = null
-        sessionReadOnly.value = true
-        persistDraft(store => store.clear())
-      }
-      if (mine === generation) {
-        if (caught instanceof CollaborationCompatibilityError) stopIncompatibleSession()
-        error.value = caught
-        refreshStatus()
-      }
+      if (httpStatus === 401 || httpStatus === 403) revokeAccess()
+      if (caught instanceof CollaborationCompatibilityError) stopIncompatibleSession()
+      error.value = caught
+      refreshStatus()
       throw caught
     } finally {
       if (mine === generation) {
@@ -379,7 +414,9 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
         pendingCount: queue.pendingCount,
         ...(stateBase64 !== undefined ? { stateBase64 } : {}),
       })
-      draft.value = retired
+      draftRevision += 1
+      if (draft.value === null) draft.value = retired
+      else waitingDrafts.push(retired)
       persistDraft(store => store.save(retired))
     }
     syncedPeerClock = 0
@@ -394,7 +431,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     doc.value = new YDoc()
   }
 
-  function open(resolved: CollaborationSession): CollaborationTransportHandle {
+  function open({ session: resolved, readOnly }: ResolvedCollaborationSession): CollaborationTransportHandle {
     const live = openCollaborationTransport(resolved, { doc: doc.value, ...options.providers })
     const updates = queueFor(resolved.generation)
     const activeDoc = doc.value
@@ -427,7 +464,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     }
     activeDoc.on('update', onRemoteUpdate)
 
-    updates.bind({ send: live.sendStateless, remoteOrigin: live.provider.remoteOrigin })
+    updates.bind({ send: live.sendStateless, remoteOrigin: live.provider.remoteOrigin, readOnly })
     handle.value = live
     connected.value = live.connected.value
     collaborators.value = live.collaborators.value
@@ -491,9 +528,14 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
           refreshStatus()
         }
       }),
-      live.onEnd(reopen),
+      live.onEnd((end, issue) => {
+        if (handle.value === live) reopen(end, issue)
+      }),
     )
     updates.setReady(connected.value)
+    // A synchronous host watcher can type as soon as the editor unlocks. Its queue must be ready.
+    sessionReadOnly.value = readOnly
+    refused.value = false
     refreshStatus()
     freshDocPending.value = false
 
@@ -514,11 +556,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     const mine = ++generation
     teardown()
     const identityRefused = end === 'forbidden' || end === 'unauthorized'
-    if (identityRefused) {
-      draft.value = null
-      sessionReadOnly.value = true
-      persistDraft(store => store.clear())
-    }
+    if (identityRefused) revokeAccess()
     if (end === 'epoch_changed') {
       freshDocPending.value = true
       resetDoc()
@@ -548,14 +586,15 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     async function rejoin(): Promise<void> {
       if (mine !== generation) return
       try {
-        const resolved = await resolveSession(mine)
-        if (resolved === null) return
+        const grant = await resolveSession(mine)
+        if (grant === null) return
+        const resolved = grant.session
         const epochReset = freshDocPending.value
         const generationChanged = resolved.generation !== previousGeneration
         if (!epochReset && (resolved.options.room !== previousRoom || generationChanged)) {
           resetDoc(!identityRefused)
         }
-        open(resolved)
+        open(grant)
         loadDraft(mine)
         if (epochReset || generationChanged) await options.onEpochChanged?.()
       } catch (caught) {
@@ -578,19 +617,19 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     const previousGeneration = session.value?.generation
     teardown()
     reconnectAttempts = 0
-    const resolved = await resolveSession(mine)
-    if (resolved === null) {
+    const grant = await resolveSession(mine)
+    if (grant === null) {
       // Superseded while waiting: whoever took over owns the connection now.
       throw new CollaborationCancelledError()
     }
 
+    const resolved = grant.session
     const epochReset = freshDocPending.value
-    refused.value = false
     const generationChanged = previousGeneration !== undefined && resolved.generation !== previousGeneration
     if (!epochReset && (generationChanged || (previousRoom !== undefined && resolved.options.room !== previousRoom))) {
       resetDoc()
     }
-    const live = open(resolved)
+    const live = open(grant)
     loadDraft(mine)
     if (epochReset || generationChanged) {
       await options.onEpochChanged?.()
@@ -608,6 +647,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     disconnect()
     dropQueue()
     draft.value = null
+    waitingDrafts.length = 0
     overlayHandlers.clear()
     refreshStatus()
   }

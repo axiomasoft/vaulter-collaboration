@@ -106,6 +106,19 @@ describe('envelope queue', () => {
     expect(queue.pendingBytes).toBe(3)
   })
 
+  it('blocks new edits and queued retries while bound to a read-only transport', () => {
+    const { doc, queue, transport } = setup()
+    doc.edit([1])
+    const viewer = fakeTransport()
+    queue.bind({ ...viewer, readOnly: true })
+    queue.setReady(true)
+    doc.edit([2])
+    queue.receive(JSON.stringify({ t: 'status', writes: 'stopped' }))
+    queue.receive(JSON.stringify({ t: 'status', writes: 'open' }))
+    expect(viewer.sent).toEqual([])
+    expect(queue.snapshot()).toEqual(transport.sent)
+  })
+
   it('gives every local update its own UUID v4 by default', () => {
     const { doc, transport } = setup({ newId: undefined })
 
