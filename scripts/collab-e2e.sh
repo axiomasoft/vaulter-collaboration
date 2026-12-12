@@ -185,6 +185,8 @@ pids+=("$!")
 wait_for "http://127.0.0.1:${port}/e2e/health" "testbench serve (strict)"
 
 echo "== command-crash e2e" | tee -a "$log"
+# Exercise the distributed browser queue during strict owner replacement.
+(cd "$root" && npm run build:vue) 2>&1 | tee -a "$log"
 (
     cd "$root/packages/hub"
     VAULTER_E2E_BACKEND="http://127.0.0.1:${port}" \
