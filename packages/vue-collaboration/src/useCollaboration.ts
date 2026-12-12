@@ -48,7 +48,7 @@ export interface CollaborationOverlayEvent {
   readonly t: 'overlay'
 }
 
-/** Drafts are opt-in and scoped to the host identity, resource and retired generation. */
+/** Drafts are opt-in and scoped to the host identity, resource and generation. */
 function indexedDrafts({ tenant, actor }: DraftPersistenceOptions, resource: NodeId) {
   const prefix = [JSON.stringify(tenant), actor, resource]
   // Include legacy [...prefix, generation] keys. New keys order branches within a generation
@@ -56,12 +56,18 @@ function indexedDrafts({ tenant, actor }: DraftPersistenceOptions, resource: Nod
   const range = () => IDBKeyRange.bound([...prefix, 0], [...prefix, []])
   const keys = new WeakMap<CollaborationDraft, IDBValidKey>()
   let sequence = 0
+  let active: IDBValidKey | undefined
 
   async function run<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('vaulter-collaboration-drafts', 1)
       request.onupgradeneeded = () => { request.result.createObjectStore('drafts') }
-      request.onsuccess = () => resolve(request.result)
+      let blocked = false
+      request.onblocked = () => {
+        blocked = true
+        reject(new Error('Draft storage blocked'))
+      }
+      request.onsuccess = () => blocked ? request.result.close() : resolve(request.result)
       request.onerror = () => reject(request.error)
     })
     try {
@@ -78,22 +84,49 @@ function indexedDrafts({ tenant, actor }: DraftPersistenceOptions, resource: Nod
 
   return {
     async load(): Promise<CollaborationDraft | null> {
-      const cursor = await run('readonly', store => store.openCursor(range()))
+      const cursor = await run('readonly', (store) => {
+        const request = store.openCursor(range())
+        request.onsuccess = () => {
+          const row = request.result
+          // A reconnect in this tab still has its original queue. Never offer it twice.
+          if (row && active && indexedDB.cmp(row.primaryKey, active) === 0) row.continue()
+        }
+        return request
+      })
       if (!cursor) return null
       const draft: CollaborationDraft = cursor.value
       keys.set(draft, cursor.primaryKey)
       return draft
     },
-    async save(draft: CollaborationDraft): Promise<void> {
-      const key = [...prefix, draft.generation, draft.capturedAt ?? '', sequence++, uuidV4()]
-      await run('readwrite', store => store.add(draft, key))
+    async save(draft: CollaborationDraft, retired: boolean): Promise<void> {
+      // Replace only our own in-flight snapshot. A retired branch keeps its key forever.
+      const key = active ?? [...prefix, draft.generation, draft.capturedAt ?? '', sequence++, uuidV4()]
+      active = retired ? undefined : key
+      await run('readwrite', store => store.put(draft, key))
       keys.set(draft, key)
+    },
+    async acknowledged(): Promise<void> {
+      const key = active
+      active = undefined
+      if (key) await run('readwrite', store => store.delete(key))
     },
     async discard(draft: CollaborationDraft): Promise<void> {
       const key = keys.get(draft)
-      if (key !== undefined) await run('readwrite', store => store.delete(key))
+      if (key === undefined) return
+      await run('readwrite', (store) => {
+        const request = store.get(key)
+        // Another tab may already have updated the displayed snapshot.
+        request.onsuccess = () => {
+          if (request.result && request.result.updatedAt === draft.updatedAt
+            && JSON.stringify(request.result.envelopes) === JSON.stringify(draft.envelopes)) store.delete(key)
+        }
+        return request
+      })
     },
-    clear: () => run('readwrite', store => store.delete(range())),
+    clear() {
+      active = undefined
+      return run('readwrite', store => store.delete(range()))
+    },
   }
 }
 
@@ -108,7 +141,7 @@ export interface UseCollaborationOptions extends CollaborationOptions {
   onEpochChanged?: () => void | Promise<void>
   /** The update queue settings. */
   envelope?: EnvelopeSettings
-  /** Opt into keeping retired-generation drafts in the browser's IndexedDB. */
+  /** Opt into keeping pending edits and retired drafts in the browser's IndexedDB. */
   draftPersistence?: DraftPersistenceOptions
 }
 
@@ -186,7 +219,13 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   const draft = shallowRef<CollaborationDraft | null>(null)
   const waitingDrafts: CollaborationDraft[] = []
   let draftRevision = 0
-  const hasIndexedDb = typeof globalThis.indexedDB !== 'undefined'
+  let hasIndexedDb = false
+  if (options.draftPersistence?.actor.trim()) {
+    // Even reading the IndexedDB property can throw in a restricted browser context.
+    try {
+      hasIndexedDb = !!globalThis.indexedDB && !!globalThis.IDBKeyRange
+    } catch { /* warn before the user closes the page */ }
+  }
   const draftPersistenceMode = ref<'indexeddb' | 'memory' | 'unavailable'>(
     options.draftPersistence ? (hasIndexedDb ? 'indexeddb' : 'unavailable') : 'memory',
   )
@@ -256,6 +295,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   let queue: EnvelopeQueue | null = null
   let queueDoc: YDoc | null = null
   let draftWork = Promise.resolve()
+  let snapshotTimer: ReturnType<typeof setTimeout> | undefined
+  let snapshotPending = false
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
   let reconnectAttempts = 0
   const overlayHandlers = new Set<(event: CollaborationOverlayEvent) => void>()
@@ -322,7 +363,52 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     evidenceTick.value += 1
   }
 
+  function captureDraft(updates: EnvelopeQueue): CollaborationDraft {
+    const encoded = encodeStateAsUpdate(doc.value)
+    const maxDraftBytes = options.envelope?.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES
+    const stateBase64 = encoded.byteLength > 0 && encoded.byteLength <= maxDraftBytes ? toBase64(encoded) : undefined
+    const capturedAt = new Date().toISOString()
+    return Object.freeze({
+      generation: updates.generation,
+      envelopes: updates.snapshot(),
+      bytes: updates.pendingBytes,
+      updatedAt: capturedAt,
+      capturedAt,
+      pendingCount: updates.pendingCount,
+      ...(stateBase64 !== undefined ? { stateBase64 } : {}),
+    })
+  }
+
+  function flushSnapshot(): void {
+    if (snapshotTimer === undefined) return
+    clearTimeout(snapshotTimer)
+    snapshotTimer = undefined
+    if (!queue?.pendingCount) return
+    const pending = captureDraft(queue)
+    snapshotPending = true
+    persistDraft(store => store.save(pending, false))
+  }
+
+  function queueChanged(): void {
+    refreshStatus()
+    if (!storedDrafts) return
+    if (queue?.pendingCount) {
+      // Coalesce bursts. A fast ACK cancels the expensive Y.Doc encoding altogether.
+      snapshotTimer ??= setTimeout(flushSnapshot, connected.value ? 200 : 50)
+    } else {
+      clearTimeout(snapshotTimer)
+      snapshotTimer = undefined
+      if (snapshotPending) persistDraft(store => store.acknowledged())
+      snapshotPending = false
+    }
+  }
+
+  if (storedDrafts && typeof window !== 'undefined') window.addEventListener('pagehide', flushSnapshot)
+
   function dropQueue(): void {
+    clearTimeout(snapshotTimer)
+    snapshotTimer = undefined
+    snapshotPending = false
     queue?.destroy()
     queue = null
     queueDoc = null
@@ -338,7 +424,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       ...options.envelope,
       doc: doc.value,
       generation: epoch,
-      onChange: refreshStatus,
+      onChange: queueChanged,
     })
     queueDoc = doc.value
 
@@ -401,23 +487,11 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
 
   function resetDoc(keepDraft = true): void {
     if (keepDraft && queue !== null && queue.pendingCount > 0) {
-      const encoded = encodeStateAsUpdate(doc.value)
-      const maxDraftBytes = options.envelope?.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES
-      const stateBase64 = encoded.byteLength > 0 && encoded.byteLength <= maxDraftBytes ? toBase64(encoded) : undefined
-      const capturedAt = new Date().toISOString()
-      const retired: CollaborationDraft = Object.freeze({
-        generation: queue.generation,
-        envelopes: queue.snapshot(),
-        bytes: queue.pendingBytes,
-        updatedAt: capturedAt,
-        capturedAt,
-        pendingCount: queue.pendingCount,
-        ...(stateBase64 !== undefined ? { stateBase64 } : {}),
-      })
+      const retired = captureDraft(queue)
       draftRevision += 1
       if (draft.value === null) draft.value = retired
       else waitingDrafts.push(retired)
-      persistDraft(store => store.save(retired))
+      persistDraft(store => store.save(retired, true))
     }
     syncedPeerClock = 0
     ackedClock = 0
@@ -660,6 +734,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   }
 
   function dispose(): void {
+    if (storedDrafts && typeof window !== 'undefined') window.removeEventListener('pagehide', flushSnapshot)
+    flushSnapshot()
     disconnect()
     dropQueue()
     draft.value = null

@@ -572,3 +572,29 @@ lives in documents). `issueSession($node, $epoch, $schemaVersion, $writable, $ac
 - [ADR-0031 — The collaboration package and the durability model](/adr/0031-collaboration-package-and-durability)
 - [ADR-0001 — Collaboration transport](/adr/0001-collaboration-transport)
 - [Authorization](/guides/abilities) — how `View` / `Comment` / `Edit` map to read/write
+
+### Recover a local draft after restore
+
+Configure `createCollaborationAdapter({ draftPersistence: { tenant, actor } })` using stable authenticated
+identities including the actor type. End the old handle and rebuild the adapter when the account or tenant changes.
+The browser persists pending edits in short batches. A complete ACK removes only this tab's active snapshot.
+After reload, the old text stays separate, even when the generation appears unchanged. A page crash before the
+IndexedDB transaction commits can lose the last batch. Memory-only sessions show a warning while edits are at risk.
+
+Use the host status slot with the Yjs adapter. Keep the host callbacks scoped to this source and account.
+
+```vue
+<template #status="{ collaborative, announcement, evidence, draft, draftPersistence }">
+  <CollaborationRecoveryPanel v-if="collaborative" :can-view="canView" :host="recoveryHost"
+    :announcement="announcement" :evidence="evidence" :draft="draft" :draft-persistence="draftPersistence" />
+  <p v-else role="status" aria-atomic="true">{{ announcement }}</p>
+</template>
+```
+
+Import `CollaborationRecoveryPanel` and `DraftRecoveryHost` from `@vaulter/vue-collaboration`.
+Provide `readCurrentText(signal)` for the current authorized document and `chooseFolder(signal)` for writable
+destinations (return null on cancellation). Implement `saveCopy({ folder, draft, signal })` by checking View
+and Create on the server and creating a separate document. Decode the draft in isolation using
+`materializeDraftDoc` and destroy the returned doc after export. An envelope-only legacy draft may lack a full
+base. Require a complete reconstruction before saving a copy. Respect the abort signal and never apply pending
+envelopes to the source room. Saving a copy leaves the local branch available until explicit discard.

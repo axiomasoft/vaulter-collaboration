@@ -38,6 +38,7 @@ export type DurabilityStage = CollaborationEvidenceStage
 
 export interface CollaborationEvidence extends BaseCollaborationEvidence {
   readonly stage: DurabilityStage
+  readonly connected: boolean
   readonly lastSyncedAt: string | null
   readonly lastPersistedAt: string | null
   readonly lastCheckpointedAt: string | null
@@ -98,6 +99,7 @@ export function deriveDurabilityEvidence(input: DurabilityEvidenceInput): Collab
 
   return Object.freeze({
     stage,
+    connected: input.synced,
     lastSyncedAt: input.lastSyncedAt,
     lastPersistedAt: input.lastPersistedAt,
     lastCheckpointedAt: input.lastCheckpointedAt,

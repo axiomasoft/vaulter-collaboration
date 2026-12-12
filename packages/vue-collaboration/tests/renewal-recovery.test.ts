@@ -232,3 +232,42 @@ describe('Live role changes', () => {
     expect(hubs[0].sent).toEqual([])
   })
 })
+
+describe('Pending edits across page reloads', () => {
+  it('recovers the offline text without a restore notification and never replays it to the new generation', async () => {
+    storage()
+    const first = editor(vi.fn().mockResolvedValue(writable), true)
+    await first.vm.connect()
+    first.hubs[0].setConnected(true)
+    first.hubs[0].setConnected(false)
+    first.edit('offline')
+    await vi.waitFor(async () => expect(await storedTexts()).toEqual(['offline']))
+    first.edit('still ')
+    await vi.waitFor(async () => expect(await storedTexts()).toEqual(['still offline']))
+    first.vm.dispose()
+
+    const after = editor(vi.fn().mockResolvedValue(hocuspocusSession({ generation: 1 })), true)
+    await after.vm.connect()
+    after.hubs[0].setConnected(true)
+    await vi.waitFor(() => expect(after.vm.draft.value?.generation).toBe(0))
+    expect(inspectDraft(after.vm.draft.value!).text).toBe('still offline')
+    expect(after.vm.doc.value.getText('t').toString()).toBe('')
+    expect(after.hubs[0].envelopes().filter(m => m.t === 'u')).toEqual([])
+    expect(after.vm.evidence.value).toMatchObject({ connected: true, localPendingCount: 0, lastReceipt: null })
+  })
+
+  it('skips the live snapshot on reconnect and removes just that row on ACK', async () => {
+    storage()
+    const { vm, hubs, edit } = editor(vi.fn().mockResolvedValue(writable), true)
+    await vm.connect()
+    edit('pending')
+    await vi.waitFor(async () => expect(await storedTexts()).toEqual(['pending']))
+    await vm.connect()
+    hubs[1].setConnected(true)
+    const update = hubs[1].envelopes().find(m => m.t === 'u')!
+    hubs[1].say({ t: 'ack', g: 0, id: update.id, seq: 7 })
+    await vi.waitFor(async () => expect(await storedTexts()).toEqual([]))
+    expect(vm.draft.value).toBeNull()
+    expect(vm.evidence.value).toMatchObject({ localPendingCount: 0, lastReceipt: { seq: 7 } })
+  })
+})

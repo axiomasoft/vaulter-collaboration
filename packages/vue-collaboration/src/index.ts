@@ -74,3 +74,5 @@ export type {
   CollaborationTransportOptions,
   Collaborator,
 } from './transport'
+
+export { CollaborationRecoveryPanel, type DraftRecoveryHost } from './recoveryPanel'
