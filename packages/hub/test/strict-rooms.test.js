@@ -111,3 +111,33 @@ test('stop hands back the lease of every live room', async (t) => {
   await rooms.stop()
   assert.equal(renewals.filter((request) => request.release === true && request.owner_fence === 9).length, 1)
 })
+
+test('a late poll cannot fence the successor and one worker cannot duplicate its own live lease', async (t) => {
+  const started = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  let block = true
+  const { open, rooms, renewals } = worker(t, {
+    acquire(request) {
+      if (request.after_seq !== undefined && block) {
+        started.resolve()
+        return pending.promise
+      }
+      return lease(request)
+    },
+  })
+  const failures = []
+  const first = await open({ onFailure: (failure) => failures.push(failure.code) })
+  await assert.rejects(open(), { code: 'owner_busy' })
+  rooms.start()
+  const polling = rooms.wake()
+  await started.promise
+  await rooms.close(first)
+  block = false
+  const next = await open({ onFailure: (failure) => failures.push(failure.code) })
+  pending.reject(Object.assign(new Error('late'), { code: 'stale_owner' }))
+  await polling
+  await next.poll()
+  assert.deepEqual(failures, [])
+  assert.equal(renewals.filter(r => r.release).length, 1)
+  assert.equal(next.seq.appliedSeq, 5)
+})

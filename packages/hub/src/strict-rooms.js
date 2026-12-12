@@ -170,6 +170,9 @@ export function createStrictRooms({
   async function open(loaded, doc, { onFailure, traceparent = null, startedAtNs = null }) {
     if (!enabled) throw refusal('strict_hub_required')
     const key = keyOf(loaded.document_id, loaded.generation)
+    // A second acquisition by this worker could reuse the same owner/fence and
+    // release the live lease when its redundant document unloads.
+    if (opening.has(key) || live.has(key)) throw refusal('owner_busy')
     opening.add(key)
     let initialStartedNs = typeof startedAtNs === 'bigint' ? startedAtNs : null
     try {
@@ -206,6 +209,8 @@ export function createStrictRooms({
   }
 
   function fault(entry, failure) {
+    // An old poll may finish after a replacement has opened under the same key.
+    if (live.get(keyOf(entry.documentId, entry.generation)) !== entry) return
     if (['stale_owner', 'owner_busy', 'collaboration_epoch_mismatch', 'strict_profile_required', 'log_gap', 'journal_hash_mismatch', 'missing_dependencies'].includes(failure?.code)) {
       entry.onFailure(failure)
     } else {

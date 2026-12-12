@@ -1210,8 +1210,11 @@ export function createPersistence({
         const ack = await (traceparent
           ? withTraceparent(traceparent, submit, 'hub.strict.update', { 'vaulter.collab.update_id': id })
           : withoutTraceContext(submit))
+        if (rooms.get(documentName) !== room) return
         send(connection, { t: 'ack', id, g: ack.generation, seq: ack.seq, h: ack.sha256 })
       } catch (failure) {
+        // A delayed rejection belongs to the old room instance only.
+        if (rooms.get(documentName) !== room) return
         const code = failure?.code ?? 'backend_unavailable'
         if (code === backendModule.EPOCH_MISMATCH) {
           fence(documentName, EPOCH_CHANGED)

@@ -198,3 +198,27 @@ test('a first state ignored by Yjs releases its slot after the message finishes'
   guard.afterHandleMessage({ connection, document })
   await assert.rejects(send(9), { code: 4429 })
 })
+
+test('two observers see the rebound cursor once and no content change on leave', { timeout: 15000 }, async (t) => {
+  const server = await presenceServer()
+  t.after(() => server.destroy())
+  const peers = ['observer1', 'observer2'].map(id => connect(t, server, id).provider)
+  await waitFor(() => peers.every(peer => peer.isSynced), 'observers ready')
+  const baseline = peers.map(peer => Y.encodeStateVector(peer.document))
+  const cursors = peer => [...peer.awareness.getStates()].filter(([, state]) => state.user?.id === 'author')
+  for (const id of [0x80000010, 0x80000011]) {
+    const doc = new Y.Doc()
+    doc.clientID = id
+    const author = connect(t, server, 'author', doc).provider
+    await waitFor(() => author.isSynced, 'author ready')
+    author.setAwarenessField('user', { name: 'Author' })
+    author.setAwarenessField('cursor', { offset: 1 })
+    await waitFor(() => peers.every(peer => {
+      const current = cursors(peer)
+      return current.length === 1 && current[0][0] === id && current[0][1].cursor?.offset === 1
+    }), 'one current cursor')
+    author.disconnect()
+    await waitFor(() => peers.every(peer => cursors(peer).length === 0), 'departed cursor removed')
+  }
+  assert.deepEqual(peers.map(peer => Y.encodeStateVector(peer.document)), baseline)
+})
