@@ -65,7 +65,8 @@ final readonly class CollaborationDiagnostics
 
         return $this->database->transaction(function () use ($actor, $nodeId): ?RoomDiagnostics {
             $locked = $this->lockSafe($nodeId);
-            if ($locked === null || (!$actor->isSystem() && $locked->trashed)) {
+            if ($locked === null || (!$actor->isSystem() && ($locked->trashed
+                || !$this->access->canViewDocumentNode($actor->authorizable() ?? throw MissingActorException::required(), $nodeId)))) {
                 return null;
             }
 
@@ -93,6 +94,8 @@ final readonly class CollaborationDiagnostics
                 pending: $locked->pending !== null,
                 markedThroughSequence: $locked->pending?->throughSeq,
                 draining: $this->isDraining(),
+                driveId: $locked->driveId,
+                tenantId: $locked->tenantId,
             );
         });
     }

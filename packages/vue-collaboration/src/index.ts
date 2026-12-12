@@ -77,3 +77,4 @@ export type {
 
 export { CollaborationRecoveryPanel, type DraftRecoveryHost } from './recoveryPanel'
 export { ReviewCheckpointPanel, type ReviewCheckpoint } from './reviewCheckpoint'
+export { CheckpointStatusCard, type CheckpointCard } from './checkpointCard'

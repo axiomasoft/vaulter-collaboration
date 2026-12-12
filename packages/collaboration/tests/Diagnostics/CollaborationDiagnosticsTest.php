@@ -107,3 +107,30 @@ it('exposes vaulter:collaboration:status and vaulter:collaboration:checkpoint ar
     $this->artisan('vaulter:collaboration:checkpoint', ['node' => (string) $this->node->getKey(), '--deadline' => '1'])
         ->assertExitCode(1);
 });
+
+it('continues a scoped checkpoint ticket after shift change without exposing payload or session fields', function (): void {
+    FakeHub::install(online: false);
+    $operator = Actor::user(AccessTestHelpers::user(1));
+    $next = Actor::user(AccessTestHelpers::user(2));
+    AccessTestHelpers::grant($this->node, RoleRegistry::WRITER, subjectId: 2);
+    $hidden = Hub::document(level: RoleRegistry::WRITER, actorId: 3);
+    $monitor = app(\Vaulter\Collaboration\Diagnostics\CheckpointMonitor::class);
+    $node = (string) $this->node->getKey();
+    expect($monitor->cards($operator, [$node])[0]['state'])->toBe('idle');
+    Compaction::append($this->node, 'secret pending text');
+    $ticket = $monitor->request($operator, $node);
+    $this->travel(180)->seconds();
+    $cards = $monitor->cards($next, [$node, $hidden->getKey()]);
+    expect($cards)->toHaveCount(1)
+        ->and($cards[0])->toMatchArray(['state' => 'stalled', 'request_id' => $ticket['request_id'], 'requested_sequence' => 1])
+        ->and(json_encode($cards))->not->toContain('secret pending text', 'token', 'lease_owner', 'session');
+    $waiting = $monitor->request($next, $node, $ticket['request_id']);
+    expect($waiting['operator_id'])->toBe('2')
+        ->and($waiting['waiting_seconds'])->toBeGreaterThanOrEqual(180);
+    FakeHub::$online = true;
+    $done = $monitor->request($next, $node, $ticket['request_id']);
+    expect($done)->toMatchArray(['state' => 'covered', 'request_id' => $ticket['request_id'], 'checkpoint_sequence' => 1])
+        ->and($monitor->request($next, $node, $ticket['request_id']))->toBe($done)
+        ->and(FakeHub::$published)->toHaveCount(1);
+    expect(fn () => $monitor->request($next, $node, 'missing'))->toThrow(LogicException::class);
+});
