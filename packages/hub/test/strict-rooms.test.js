@@ -21,7 +21,7 @@ function journal() {
 const busy = () => Object.assign(new Error('owner_busy'), { code: 'owner_busy' })
 
 /** A strict-rooms worker over a fake backend; `acquire` decides each acquireOwnership answer. */
-function worker(t, { acquire, enabled = true }) {
+function worker(t, { acquire, enabled = true, docs = [] }) {
   const acquires = []
   const renewals = []
   const warnings = []
@@ -38,7 +38,6 @@ function worker(t, { acquire, enabled = true }) {
       nextCommand: async (request) => request.document_id ? { command: null } : { targets: [] },
     },
   })
-  const docs = []
   const open = (options = {}) => {
     const doc = new Y.Doc()
     docs.push(doc)
@@ -140,4 +139,27 @@ test('a late poll cannot fence the successor and one worker cannot duplicate its
   assert.deepEqual(failures, [])
   assert.equal(renewals.filter(r => r.release).length, 1)
   assert.equal(next.seq.appliedSeq, 5)
+})
+
+test('ten unload cycles restore queue and transaction listeners before a fresh admission', async (t) => {
+  const docs = []
+  const { open, rooms, renewals } = worker(t, { acquire: lease, docs })
+  const stopped = rooms.lifecycle()
+  rooms.start()
+  const idle = rooms.lifecycle()
+  for (let index = 0; index < 10; index++) {
+    const entry = await open()
+    await entry.poll()
+    await rooms.close(entry)
+    assert.equal(rooms.queueDepth(), 0)
+    assert.deepEqual(rooms.lifecycle(), idle)
+    assert.equal(docs[index]._observers.get('beforeTransaction')?.size ?? 0, 0)
+  }
+  assert.equal(renewals.filter(call => call.release).length, 10)
+  const next = await open()
+  assert.equal(next.seq.appliedSeq, 5)
+  assert.equal(docs[10].getXmlFragment('default').length, 1)
+  await rooms.stop()
+  assert.deepEqual(rooms.lifecycle(), stopped)
+  assert.equal(rooms.queueDepth(), 0)
 })

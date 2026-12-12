@@ -618,3 +618,19 @@ Keep this target in the authorized host record, never rebuild it from a later ro
    present the returned status again. A candidate alone never opens voting.
 
 Disable new requests independently of the journal. Keep the existing request ID and target through restarts.
+
+### Measure the Office editing workload
+
+On an isolated E2E host, set `VAULTER_BENCH_OFFICE=1` for both PHP and the browser runner.
+Run `node e2e/tests/support/measure-strict.mjs` with `VAULTER_BENCH_PROFILES=strict` against a strict PHP
+fixture and repeat with `standard` against its matching fixture. Use the same host, fixtures and sample count
+for both versions of the Hub. Compare the JSON lines after collecting at least 100 samples per scenario
+with `VAULTER_BENCH_SAMPLES=100`.
+
+The matrix uses 2, 10 and 15 distinct writer accounts plus a CPU-throttled reader. It checks the actual
+starting tail, waits for each new ACK sequence and peer rendering, and requests compaction every four
+updates while typing continues. Checkpoint latency includes batching and journal polling at 50 ms intervals.
+Compare p50, p95 and p99 with the RSS, queue and room counts before opening and after all contexts close.
+`lockingStatementMs` is elapsed query time including execution. Obtain isolated lock wait time from
+the database's lock telemetry during the same interval. A missing SQL sample is reported as null.
+The strict room lifecycle regression also checks ten close cycles, transaction listeners and timer cleanup.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import * as Y from 'yjs'
 import { TiptapTransformer } from '@hocuspocus/transformer'
 import { compactLease, CompactionError, REFUSAL } from '../src/compaction.js'
-import { buildSeed } from '../src/persistence.js'
+import { buildSeed, sha256Hex } from '../src/persistence.js'
 import { extensionsFor, FIELD } from '../src/schema.js'
 
 // The compaction of one lease entry: a new Y.Doc gets the checkpoint C, then
@@ -237,4 +237,14 @@ test('refuses a document type the hub has no TipTap schema for', () => {
   const base = stateOf(paragraphs('Stored'))
 
   assert.throws(() => compactLease(lease({ checkpoint: b64(base), type: 'vaulter/spreadsheet' })), refusedWith(REFUSAL.UNKNOWN_TYPE, /vaulter\/spreadsheet/))
+})
+
+test('strict compaction verifies each ordered record and refuses a late corrupt tail', () => {
+  const base = stateOf(paragraphs('base'))
+  const update = clientEdit(base, 1, 'accepted')
+  const good = { ...record(5, update), sha256: sha256Hex(update) }
+  const input = lease({ checkpoint: b64(base), head_seq: 5, profile: 'strict', tail: [good] })
+  assert.deepEqual(blockTexts(compactLease(input).content), ['base', 'accepted'])
+  const invalid = { ...record(6, update), sha256: '0'.repeat(64) }
+  assert.throws(() => compactLease({ ...input, head_seq: 6, tail: [invalid, good] }), refusedWith(REFUSAL.INVALID_UPDATE, /journal hash/))
 })

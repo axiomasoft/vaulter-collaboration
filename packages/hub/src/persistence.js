@@ -176,6 +176,12 @@ export function applyCheckpoint(document, bytes, format, origin) {
 }
 
 export function replayLog(document, { checkpoint = null, state_format, tail = [] } = {}, origin = LOAD_ORIGIN) {
+  const ordered = [...(tail ?? [])].sort((left, right) => left.seq - right.seq)
+  return replayOrderedLog(document, checkpoint, state_format, ordered, origin)
+}
+
+/** The lease path already checked sequence order. Decode each payload once for both hash and apply. */
+export function replayOrderedLog(document, checkpoint, state_format, tail, origin, strict = false) {
   let applied = false
 
   if (typeof checkpoint === 'string' && checkpoint !== '') {
@@ -183,8 +189,10 @@ export function replayLog(document, { checkpoint = null, state_format, tail = []
     applied = true
   }
 
-  for (const record of [...(tail ?? [])].sort((left, right) => left.seq - right.seq)) {
-    Y.applyUpdate(document, Buffer.from(record.payload, 'base64'), origin)
+  for (const record of tail) {
+    const bytes = Buffer.from(record.payload, 'base64')
+    if (strict && sha256Hex(bytes) !== record.sha256) throw new Error('The committed update does not match its journal hash')
+    Y.applyUpdate(document, bytes, origin)
     applied = true
   }
 

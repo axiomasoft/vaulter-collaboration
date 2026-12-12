@@ -96,7 +96,7 @@ final class E2eServiceProvider extends ServiceProvider
             ));
             // A seed and a writer update suffice for the checkpoint tests.
             config([
-                'vaulter-collaboration.compaction.trigger_updates' => 2,
+                'vaulter-collaboration.compaction.trigger_updates' => getenv('VAULTER_BENCH_OFFICE') === '1' ? 1000 : 2,
                 'vaulter-collaboration.strict_profile' => filter_var($_SERVER['VAULTER_COLLAB_STRICT_PROFILE'] ?? $_ENV['VAULTER_COLLAB_STRICT_PROFILE'] ?? false, FILTER_VALIDATE_BOOL),
             ]);
         });
@@ -262,6 +262,11 @@ final class E2eServiceProvider extends ServiceProvider
             AccessTestHelpers::grant($node, RoleRegistry::READER, subjectId: 2);
             $secondWriter = AccessTestHelpers::grant($node, RoleRegistry::WRITER, subjectId: 3);
             DriveTestHelpers::actor($drive, 4);
+            $authors = (int) $request->query('authors', 2);
+            abort_if($authors < 1 || $authors > 15, 422);
+            for ($id = 5; $id <= $authors + 2; $id++) {
+                AccessTestHelpers::grant($node, RoleRegistry::WRITER, subjectId: $id);
+            }
             $document = DocumentTestHelpers::document($node);
 
             return response()->json([

@@ -274,6 +274,12 @@ export function createStrictRooms({
 
   return {
     open, close, wake,
+    lifecycle() {
+      return {
+        live: live.size, opening: opening.size, cold: cold.size,
+        sequencers: activeSequencers.size, timers: Number(timer !== null),
+      }
+    },
     queueDepth() {
       let total = 0
       for (const seq of activeSequencers) {

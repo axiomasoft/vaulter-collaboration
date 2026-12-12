@@ -1,6 +1,6 @@
 import * as Y from 'yjs'
 import { TiptapTransformer } from '@hocuspocus/transformer'
-import { replayLog, sha256Hex } from './persistence.js'
+import { replayOrderedLog } from './persistence.js'
 import { checkReviewMarks, extensionsFor, FIELD, lostAttributes } from './schema.js'
 
 // The hub's compaction: PHP neither merges nor projects Yjs, so the hub
@@ -121,10 +121,7 @@ export function mergeLog(entry) {
   const document = new Y.Doc()
 
   try {
-    if (entry.profile === 'strict' && tail.some((record) => sha256Hex(Buffer.from(record.payload, 'base64')) !== record.sha256)) {
-      throw new Error('The committed update does not match its journal hash')
-    }
-    replayLog(document, { checkpoint, state_format: entry.state_format, tail }, COMPACTION_ORIGIN)
+    replayOrderedLog(document, checkpoint, entry.state_format, tail, COMPACTION_ORIGIN, entry.profile === 'strict')
     if (entry.profile === 'strict' && (document.store.pendingStructs !== null || document.store.pendingDs !== null)) {
       throw new Error('The committed prefix has unresolved dependencies')
     }
