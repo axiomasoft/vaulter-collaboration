@@ -197,6 +197,12 @@ final readonly class CollaborationDiagnostics
      */
     public function flushDocument(Actor $actor, int|string $nodeId, ?int $deadlineSeconds = null): FlushCheckpointResult
     {
+        return $this->flushGeneration($actor, $nodeId, null, $deadlineSeconds);
+    }
+
+    #[Internal]
+    public function flushGeneration(Actor $actor, int|string $nodeId, ?int $generation, ?int $deadlineSeconds): FlushCheckpointResult
+    {
         if ($this->database->connection()->transactionLevel() > 0) {
             throw new LogicException('[Vaulter] CollaborationDiagnostics::flushDocument() cannot run inside a database transaction.');
         }
@@ -221,6 +227,13 @@ final readonly class CollaborationDiagnostics
             if (!($abilities->flags[Ability::Edit->value] ?? false)) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
+        }
+
+        if ($generation !== null && $locked->generation !== $generation) {
+            return new FlushCheckpointResult(
+                $locked->nodeId, false, false, false, $locked->generation,
+                $locked->stateVersion, null, $deadline, 'generation_changed',
+            );
         }
 
         $marker = $locked->pending;

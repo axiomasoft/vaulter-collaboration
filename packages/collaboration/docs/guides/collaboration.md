@@ -598,3 +598,23 @@ and Create on the server and creating a separate document. Decode the draft in i
 `materializeDraftDoc` and destroy the returned doc after export. An envelope-only legacy draft may lack a full
 base. Require a complete reconstruction before saving a copy. Respect the abort signal and never apply pending
 envelopes to the source room. Saving a copy leaves the local branch available until explicit discard.
+
+### Select an immutable revision for review
+
+Use `Vaulter\Collaboration\Review\ReviewCheckpoints` as an adapter in the host. Require the current author's
+View and Edit grants plus the host's approval permission. Once the queue is empty, record the request ID
+and a `ReviewTarget(nodeId, generation, sequence, updateId, sha256)` from the last committed receipt.
+Keep this target in the authorized host record, never rebuild it from a later room head or a browser selection.
+
+1. Call `prepare($actor, $target, deadlineSeconds: 1)` outside transactions. Present the result's `toArray()`
+   through `ReviewCheckpointPanel`. A timeout means `waiting`. Keep the request and retry with the same target
+   on refresh. Stop on `generation_changed` or `invalid_receipt` and start a fresh check.
+2. Use the panel's default slot to preview the immutable `revision_id` from Documents. A later update or
+   renamed checkpoint can require a new selection. Show `selection_required` and obtain an explicit choice.
+3. On `select`, call `accept($actor, $target, $revisionId, $coveredThrough, $assign)` with the displayed pair.
+   The callback receives the verified checkpoint and the owner's immutable revision under the document lock.
+   Reauthorize the assignment, retain the revision, and persist the assignment or its outbox row with the host's
+   original idempotency key in that transaction. Deliver to Review after commit. If the callback is skipped,
+   present the returned status again. A candidate alone never opens voting.
+
+Disable new requests independently of the journal. Keep the existing request ID and target through restarts.

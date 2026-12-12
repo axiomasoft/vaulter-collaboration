@@ -76,3 +76,4 @@ export type {
 } from './transport'
 
 export { CollaborationRecoveryPanel, type DraftRecoveryHost } from './recoveryPanel'
+export { ReviewCheckpointPanel, type ReviewCheckpoint } from './reviewCheckpoint'
