@@ -1,3 +1,4 @@
+import { CollaborationCompatibilityError } from './compatibility'
 import { computed, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue'
 import { Doc as YDoc, encodeStateAsUpdate, encodeStateVector } from 'yjs'
 import type { CollaborationSession, CollaborationStatus, NodeId, VaulterClient } from '@vaulter/vue'
@@ -333,6 +334,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
         persistDraft(store => store.clear())
       }
       if (mine === generation) {
+        if (caught instanceof CollaborationCompatibilityError) stopIncompatibleSession()
         error.value = caught
         refreshStatus()
       }
@@ -442,6 +444,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       }, { flush: 'sync' }),
       watch(live.collaborators, (value) => { collaborators.value = value }),
       live.onStateless((message) => {
+        if (handle.value !== live) return
         if (message === '{"t":"overlay"}') {
           for (const handler of overlayHandlers) handler({ t: 'overlay' })
           return
@@ -454,6 +457,16 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
           }
         } catch {
           // Ignore malformed JSON frames.
+        }
+
+        if (parsed?.t === 'status' && !sessionReadOnly.value) {
+          // A strict head can outlive the PHP setting. Older Hubs send status without a profile or binding.
+          const binding = resolved.options.writer_binding === true
+          const legacy = parsed.profile === undefined && (parsed.mode === 'buffered' || parsed.mode === 'durable')
+          if ((!binding && parsed.profile === 'strict') || (binding && legacy)) {
+            reopen('connection_failed', new CollaborationCompatibilityError('strict_binding_required'))
+            return
+          }
         }
 
         if (updates.receive(message)) {
@@ -487,7 +500,15 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     return live
   }
 
-  function reopen(end: CollaborationEnd): void {
+  function stopIncompatibleSession(): void {
+    refused.value = true
+    if (!sessionReadOnly.value && queue && queue.pendingCount > 0) {
+      // A manual retry must not replay this branch. Only an actual epoch change triggers onEpochChanged.
+      resetDoc()
+    }
+  }
+
+  function reopen(end: CollaborationEnd, issue?: CollaborationCompatibilityError): void {
     const previousRoom = session.value?.options.room
     const previousGeneration = session.value?.generation
     const mine = ++generation
@@ -504,13 +525,20 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       refreshStatus()
     }
 
-    if (end === 'store_refused' || end === 'document_gone' || end === 'too_large' || end === 'connection_failed') {
+    if (end === 'connection_failed') {
+      // Exhausted network retries leave the same-generation queue intact for a manual reconnect.
+      if (issue) stopIncompatibleSession()
+      else refused.value = true
+      error.value = issue ?? new CollaborationCompatibilityError('hub_unavailable')
+      refreshStatus()
+      return
+    }
+    if (end === 'store_refused' || end === 'document_gone' || end === 'too_large') {
       refused.value = true
       const messages = {
         store_refused: 'The collaboration hub could not save this document (the backend refused its state).',
         document_gone: 'The collaboration document is no longer available.',
         too_large: 'The collaboration hub exceeded a document or update size limit.',
-        connection_failed: 'The collaboration hub could not be reached.',
       }
       error.value = new Error(messages[end])
       refreshStatus()

@@ -1,3 +1,4 @@
+import { CollaborationCompatibilityError } from './compatibility'
 import { validateCollaborationSession } from './session'
 import { ref, type Ref } from 'vue'
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider'
@@ -74,7 +75,7 @@ export interface CollaborationProviderHandle {
   /** Subscribe to connection-status changes; call the returned disposer to unsubscribe. */
   onConnectionChange?: (handler: (connected: boolean) => void) => () => void
   /** Subscribe to the hub ending the session; call the returned disposer to unsubscribe. */
-  onEnd?: (handler: (end: CollaborationEnd) => void) => () => void
+  onEnd?: (handler: (end: CollaborationEnd, issue?: CollaborationCompatibilityError) => void) => () => void
   /** Whether the transport reports itself connected right now (best-effort). */
   isConnected?: () => boolean
   /** Send a stateless message (a string) to the hub: the update envelopes go this way. */
@@ -110,7 +111,7 @@ export interface CollaborationTransportHandle {
   /** The raw provider handle (for advanced host wiring). */
   provider: CollaborationProviderHandle
   /** Call `handler` when the hub ends this session; returns a disposer. */
-  onEnd: (handler: (end: CollaborationEnd) => void) => () => void
+  onEnd: (handler: (end: CollaborationEnd, issue?: CollaborationCompatibilityError) => void) => () => void
   /** Send a stateless message to the hub (a no-op for a transport without the channel). */
   sendStateless: (payload: string) => void
   /** Call `handler` with each stateless message of the hub; returns a disposer. */
@@ -159,13 +160,16 @@ function defaultHocuspocusProvider(args: {
   let token = args.token
   let expiresAt = 0
   let ended = false
-  const endHandlers = new Set<(end: CollaborationEnd) => void>()
+  const endHandlers = new Set<(end: CollaborationEnd, issue?: CollaborationCompatibilityError) => void>()
   const statelessHandlers = new Set<(payload: string) => void>()
-  function endSession(end: CollaborationEnd): void {
+  function endSession(end: CollaborationEnd, issue?: CollaborationCompatibilityError): void {
     if (ended) return
     ended = true
     websocket.disconnect()
-    for (const handler of endHandlers) handler(end)
+    for (const handler of endHandlers) {
+      if (issue) handler(end, issue)
+      else handler(end)
+    }
   }
 
   const websocket = new HocuspocusProviderWebsocket({
@@ -206,7 +210,12 @@ function defaultHocuspocusProvider(args: {
     if (end) endSession(end)
   })
   provider.on('authenticationFailed', (payload: { reason?: string }) => {
-    const end = sessionEnd(undefined, payload?.reason)
+    const reason = payload?.reason
+    if (reason === 'collaboration_protocol_mismatch' || reason === 'strict_hub_required') {
+      endSession('connection_failed', new CollaborationCompatibilityError(reason))
+      return
+    }
+    const end = sessionEnd(undefined, reason)
     if (end) endSession(end)
   })
   provider.attach()
@@ -333,7 +342,7 @@ export function openCollaborationTransport(
 
   const disposers: Array<() => void> = []
 
-  function onEnd(handler: (end: CollaborationEnd) => void): () => void {
+  function onEnd(handler: (end: CollaborationEnd, issue?: CollaborationCompatibilityError) => void): () => void {
     const dispose = handle.onEnd?.(handler) ?? (() => {})
     disposers.push(dispose)
     return dispose

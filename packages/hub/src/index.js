@@ -152,14 +152,18 @@ function readOrigin(requestHeaders) {
 
 /**
  * The client protocol a connection announced (the provider's `parameters: { protocol: 2 }`, i.e.
- * the `protocol` query parameter); 1 when it announced none.
+ * the `protocol` query parameter). A missing or ambiguous version has legacy read access.
  */
 function readClientProtocol(requestParameters) {
+  if (typeof requestParameters?.getAll === 'function') {
+    const versions = requestParameters.getAll('protocol')
+    return versions.length === 1 && versions[0] === String(CLIENT_PROTOCOL) ? CLIENT_PROTOCOL : 1
+  }
   const value = typeof requestParameters?.get === 'function'
     ? requestParameters.get('protocol')
     : requestParameters?.protocol
 
-  return String(value ?? '').trim() === String(CLIENT_PROTOCOL) ? CLIENT_PROTOCOL : 1
+  return value === CLIENT_PROTOCOL || value === String(CLIENT_PROTOCOL) ? CLIENT_PROTOCOL : 1
 }
 
 /** The refusal of a connection while the hub drains: the client connects to another hub. */
@@ -303,7 +307,12 @@ export function createHooks({ backend = backendModule, log = console, persistenc
       if (result.conflict === backendModule.PROTOCOL_MISMATCH) {
         store.reportProtocolMismatch()
       }
-      throw new Error('Collaboration connection rejected by the Vaulter backend')
+      const error = new Error('Collaboration connection rejected by the Vaulter backend')
+      // Hocuspocus sends only the reason to the client. Never forward arbitrary backend details.
+      if (result.conflict === backendModule.PROTOCOL_MISMATCH || result.conflict === 'strict_hub_required') {
+        throw Object.assign(error, { reason: result.conflict })
+      }
+      throw error
     }
 
     // The backend accepted the token, so its tenant claim is the room's tenant.

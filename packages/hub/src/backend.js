@@ -407,8 +407,10 @@ export async function authenticate({ token, room, strictCapable, bindSession }, 
 
   if (!response.ok) {
     const code = response.status === 409 ? problemCode(response) : null
+    const conflict = code === 'collaboration_room_conflict' && response.body?.meta?.context?.reason === 'strict_hub_required'
+      ? 'strict_hub_required' : code
 
-    return { allowed: false, mode: 'ro', userId: null, epoch: null, conflict: code, status: response.status }
+    return { allowed: false, mode: 'ro', userId: null, epoch: null, conflict, status: response.status }
   }
 
   const payload = response.body ?? {}

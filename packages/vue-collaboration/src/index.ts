@@ -51,6 +51,7 @@ export type {
 } from './useCollaboration'
 
 // Session + transport
+export { CollaborationCompatibilityError } from './compatibility'
 export { fetchCollaborationSession } from './session'
 export type { CollaborationOptions, ResolvedCollaborationSession } from './session'
 export {

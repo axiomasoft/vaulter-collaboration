@@ -482,9 +482,49 @@ a restore — rebind on change), presence and the save status. Otherwise it uses
 - `collaboration` (default `true`) — `false` forces the autosave path.
 - `supported-schema-version` — sent with the session request; a newer document schema opens read-only and emits
   `schema-outdated`.
-- Any session failure other than "not offered" (network, `429`, `5xx`, `403`) leaves the editor **read-only** on the
-  loaded content and emits `collaboration-failed`: an autosave into a document that has a Yjs state would move its
-  generation, drop the state and throw every other participant out. Call `load()` (exposed) to retry.
+- The editor can use REST autosave for snapshot documents when no module is offered (a missing route
+  or `409 collaboration_unavailable`). A document in journal mode keeps its writer. A failed handshake,
+  network error, `429`, `5xx` or `403` leaves the editor read-only. Check the draft before calling `load()`.
+
+### Incompatible sessions and recovery
+
+Handle `CollaborationCompatibilityError` on a rejected `open()` or the component's
+`collaboration-failed` event. For an already open editor, watch `handle.error.value`.
+Show `error.recovery.en` or `error.recovery.ru` and use `error.code` to choose the next step.
+
+| Code | Operator action |
+| --- | --- |
+| `unsupported_protocol`, `unsupported_version` | Open with the matching adapter and client. Text expects `yjs/2`. Use Sheets for workbooks. |
+| `invalid_session`, `generation_mismatch` | Obtain a fresh session for the requested node and generation. |
+| `hub_unavailable` | Restore the WebSocket endpoint. A temporary outage keeps queued updates for a reconnect to the same generation. |
+| `collaboration_protocol_mismatch` | Deploy PHP and Hub with server protocol 2. |
+| `strict_hub_required`, `strict_binding_required` | Restore [strict room support](./hub#strict-room-writers) and writer binding on the existing generation. |
+
+When an incompatible renewal interrupts a writable session, pending edits become a detached draft.
+An authorized editor can inspect it before closing the view. A new connection uses a fresh Y.Doc.
+The host can show the draft alongside the reopened document and let the user copy selected text.
+
+```ts
+import { inspectDraft } from '@vaulter/vue-collaboration'
+
+const draft = handle.draft.value
+if (draft && canStillViewDocument) {
+  const preview = inspectDraft(draft)
+  showAsPlainText(preview.text, preview.generation, preview.pendingCount)
+}
+```
+
+For `VaulterDocumentNode`, the status slot exposes `draft` and `discardDraft`.
+Call `discardDraft()` only after the user has recovered or explicitly discarded the changes.
+By default the draft lives in memory until disposal. For IndexedDB persistence, opt in with
+`draftPersistence: { tenant, actor }` using the current authenticated tenant and type-qualified
+actor ID. A bounded draft may contain only pending envelopes, so a preview can be incomplete.
+Recheck access before showing a preview. An access refusal clears the draft.
+
+For rollback, stop new sessions, preserve local edits and [drain the journal](#switching-the-module-off).
+Verify that the checkpoint covers the tail. Keep the journal and receipts if the drain fails.
+Restore a tested PHP, Hub and Vue release together, including strict support for existing strict
+generations. Release the drain and verify one reader and writer before reopening admission.
 
 ## Extending
 
