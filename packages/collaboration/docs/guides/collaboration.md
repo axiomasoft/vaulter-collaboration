@@ -135,7 +135,7 @@ A Yjs sync message is **not** a save acknowledgement. Protocol 2 separates *deli
 The editor shows what is true: **synchronized** (connected, in step with the hub), **pending** (local edits without a
 receipt) and **saved** (every local update has its receipt). A refused or overflowing queue is **error**, never saved.
 
-| Mode | The edit reaches other clients | It is *saved* | Backend outage | A hub kill loses |
+| Standard profile mode | The edit reaches other clients | It is *saved* | Backend outage | A hub kill loses |
 |---|---|---|---|---|
 | `buffered` (default) | immediately, before the append | after its receipt | pending bytes stay in memory, bounded per room and in total; past the bound **every** room stops accepting writes until the ledger drains | updates that had no receipt; the RPO is **not** bounded by a debounce |
 | `durable` | immediately, but acknowledged only after the commit | after its receipt | writes stop in every room while appends fail; new envelopes are refused with `retry: true` and stay in the client queue | nothing that was acknowledged |
@@ -148,6 +148,25 @@ An acknowledged edit is in the database in both modes. Hub memory is bounded by 
 Hub → backend calls retry with full jitter (base 100 ms, cap 2 s, at most 5 attempts, 10 s in total, 2 s per attempt;
 `Retry-After` of a `429` is honoured). Network errors, `5xx` and `429` are retried; authorization, validation and
 generation errors are not.
+
+### Recovering a missing acknowledgement
+
+A strict room adds a single writer lease and commits before publication to peers. This requires the strict profile
+in addition to durable mode. A replacement Hub first loads the committed checkpoint and journal tail.
+
+- **Browser edit.** Reconnect the same Vue session and queue while the generation and write grant still match.
+  The original envelope retains its ID, hash and bytes. PHP keeps its receipt across compaction for the active
+  generation. A strict ACK includes the digest in `h`. Vue checks the pending ID, generation, digest and positive
+  sequence number before reporting a save. Standard ACKs may omit `h`. A changed generation requires draft recovery.
+- **Server command.** Query `office.status` with the original key and caller scope. A retry of the same intent
+  before the journal's `replay_until` returns the recorded outcome. Reuse the proposal, generation, schema,
+  read position and exact operation. At the deadline (one day after registration) and later, stop submitting on
+  `key_expired`. Check status under current permissions. A committed receipt remains available through
+  `CommandJournal::status`. If status is inconclusive, retain the key for reconciliation. Only an explicit new
+  decision may create another intent. The browser update queue does not submit server commands.
+
+Keep the journal and receipts through reconciliation, including during a client rollback. See
+[Outage recovery](../outage-recovery.md).
 
 ## Generations: the epoch
 
