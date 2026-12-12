@@ -157,6 +157,7 @@ final readonly class RoomOwnership
     #[Internal]
     public function bindBrowser(LockedDocumentState $document, int|string|null $tenant, string $subject, string $session): int
     {
+        $this->assertDocumentTenant($document, $tenant);
         $this->strictHead($document);
         $row = $this->clientIds($document)->where('session_id', $session)->first(['client_id', 'tenant_id', 'effective_subject', 'writer_kind']);
         if ($row !== null) {
@@ -177,6 +178,7 @@ final readonly class RoomOwnership
     #[Internal]
     public function assertBrowser(LockedDocumentState $document, int|string|null $tenant, string $subject, string $session, int $id): void
     {
+        $this->assertDocumentTenant($document, $tenant);
         if ($id < 0x80000000 || !$this->clientIds($document)->where([
             'tenant_id' => $this->tenantKey($tenant), 'effective_subject' => $subject, 'session_id' => $session, 'client_id' => $id, 'writer_kind' => 'browser',
         ])->exists()) {
@@ -188,12 +190,17 @@ final readonly class RoomOwnership
     #[Internal]
     public function allocateServer(LockedDocumentState $document, int|string|null $tenant, string $owner, array $historical): int
     {
+        $this->assertDocumentTenant($document, $tenant);
+        $existing = $this->clientIds($document)->where(['writer_kind' => 'server', 'session_id' => $owner])
+            ->first(['client_id', 'tenant_id']);
+        if ($existing !== null && !$this->tenantMatches($existing->tenant_id, $tenant)) {
+            throw new RoomWriteConflict('client_id_conflict');
+        }
         foreach ($historical as $id) {
             $this->insertClientId($document, $id, $tenant, 'historical', null, null);
         }
-        $existing = $this->clientIds($document)->where(['writer_kind' => 'server', 'session_id' => $owner])->value('client_id');
         if ($existing !== null) {
-            return LogTables::int($existing);
+            return LogTables::int($existing->client_id);
         }
         $id = LogTables::int($this->clientIds($document)->where('writer_kind', 'server')->max('client_id') ?? 0);
         do {
@@ -227,6 +234,13 @@ final readonly class RoomOwnership
             $table->insertOrIgnore($row);
         } else {
             $table->insert($row);
+        }
+    }
+
+    private function assertDocumentTenant(LockedDocumentState $document, int|string|null $tenant): void
+    {
+        if (!$this->tenantMatches($document->tenantId, $tenant)) {
+            throw new RoomWriteConflict('client_id_conflict');
         }
     }
 
