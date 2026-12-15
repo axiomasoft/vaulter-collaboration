@@ -8,7 +8,11 @@ use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\AssertionFailedError;
 use Vaulter\Collaboration\CollaborationCall;
 use Vaulter\Collaboration\CollaborationCallResolver;
+use Vaulter\Collaboration\Contracts\HostUserResolver;
+use Vaulter\Collaboration\Drain\DrainWaiter;
 use Vaulter\Collaboration\HocuspocusCollaborationDriver;
+use Vaulter\Collaboration\Revocation\ControlTransport;
+use Vaulter\Collaboration\Revocation\Transports\NoControlTransport;
 use Vaulter\Collaboration\RoomTokens;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
 use Vaulter\Documents\Data\Collaboration\CollaborationGrant;
@@ -87,3 +91,13 @@ it('makes the adapter kit fail when the DTO hides a credential escape', function
     'other protocol' => ['protocol', 'foreign'],
     'long expiry' => ['notAfter', 1300],
 ]);
+
+it('exposes overridable ControlTransport, DrainWaiter and HostUserResolver SPIs without converting transient host bindings to singletons', function (): void {
+    app()->bind(ControlTransport::class, static fn (): ControlTransport => new NoControlTransport);
+
+    expect(app()->bound(ControlTransport::class))->toBeTrue()
+        ->and(app()->isShared(ControlTransport::class))->toBeFalse()
+        ->and(app(ControlTransport::class))->not->toBe(app(ControlTransport::class))
+        ->and(app()->bound(DrainWaiter::class))->toBeTrue()
+        ->and(app()->bound(HostUserResolver::class))->toBeTrue();
+});
