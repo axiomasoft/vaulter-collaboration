@@ -45,6 +45,8 @@ final class CollaborationSchema implements ModuleSchema
             new KeyColumnExpectation('collaboration_heads', 'document_id', 'REF'),
             new KeyColumnExpectation('collaboration_updates', 'document_id', 'REF'),
             new KeyColumnExpectation('collaboration_receipts', 'document_id', 'REF'),
+            new KeyColumnExpectation('collaboration_client_ids', 'tenant_id', 'HK'),
+            new KeyColumnExpectation('collaboration_commands', 'tenant_id', 'HK'),
             new KeyColumnExpectation('collaboration_client_ids', 'document_id', 'REF'),
             new KeyColumnExpectation('collaboration_commands', 'document_id', 'REF'),
         ];

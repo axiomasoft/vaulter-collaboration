@@ -6,6 +6,7 @@ namespace Vaulter\Collaboration\Schema;
 
 use Illuminate\Database\Schema\Blueprint;
 use Packman\Attributes\Internal;
+use Vaulter\Configuration\TenancyOptions;
 use Vaulter\Contracts\IdStrategy;
 use Vaulter\Schema\HostKeyColumns;
 use Vaulter\Schema\SchemaHelpers;
@@ -84,7 +85,7 @@ final readonly class StrictRoomSchema
         $ids->reference($table, 'document_id');
         $this->generation($table);
         $table->rawColumn('client_id', 'BIGINT CHECK (client_id BETWEEN 1 AND 4294967295)');
-        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: true, index: false);
+        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: !app(TenancyOptions::class)->enabled, index: false);
         $table->rawColumn('writer_kind', "VARCHAR(16) CHECK (writer_kind IN ('browser', 'server', 'historical'))");
         $subjectCheck = $this->inlineChecks() ? ' CHECK ('.$this->clientSubjectCheck().')' : '';
         $table->rawColumn('effective_subject', $this->scopeString().$subjectCheck)->nullable();
@@ -100,7 +101,7 @@ final readonly class StrictRoomSchema
         $name = $table->getTable();
         $max = self::MAX_POSITION;
         $table->uuid('id')->primary();
-        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: true, index: false);
+        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: !app(TenancyOptions::class)->enabled, index: false);
         $this->requiredScopeString($table, 'project_scope');
         $this->requiredScopeString($table, 'effective_subject');
         $ids->reference($table, 'resource_id');

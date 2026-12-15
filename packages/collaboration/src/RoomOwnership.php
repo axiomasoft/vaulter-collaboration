@@ -7,6 +7,7 @@ namespace Vaulter\Collaboration;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
 use LogicException;
 use Packman\Attributes\Internal;
 use Packman\Attributes\Spi;
@@ -17,6 +18,8 @@ use Vaulter\Collaboration\Persistence\Head;
 use Vaulter\Collaboration\Persistence\LogTables;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Revocation\OwnerLeaseChanged;
+use Vaulter\Configuration\IdsOptions;
+use Vaulter\Configuration\TenancyOptions;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Contracts\CollaborationProtocolDriver;
 use Vaulter\Documents\Contracts\SupportsCollaboration;
@@ -52,8 +55,7 @@ final readonly class RoomOwnership
             return $head;
         }
         $protocol = $this->protocol($document);
-        $supportsTenant = $document->tenantId === null || ($document->tenantId !== '' && strlen($document->tenantId) <= 64);
-        $profile = $strict && (($supportsTenant && $protocol === 'yjs/2') || $protocol === $nativeProtocol)
+        $profile = $strict && $this->supportsTenant($document->tenantId) && ($protocol === 'yjs/2' || $protocol === $nativeProtocol)
             && $document->writeMode === 'journal' ? 'strict' : 'standard';
         $now = $this->log->leaseClock();
         $this->log->table('collaboration_heads')->insert([
@@ -249,12 +251,33 @@ final readonly class RoomOwnership
 
     private function tenantKey(int|string|null $tenant): ?string
     {
-        if ($tenant === null) {
-            return null;
+        $key = $tenant === null ? null : (string) $tenant;
+        if (!$this->supportsTenant($key)) {
+            throw new RoomWriteConflict('client_id_conflict');
         }
-        $key = (string) $tenant;
 
-        return $key === '' ? null : $key;
+        return $key;
+    }
+
+    private function supportsTenant(?string $tenant): bool
+    {
+        if ($tenant === null) {
+            return !app(TenancyOptions::class)->enabled;
+        }
+        $kind = app(IdsOptions::class)->hostKeys;
+        if ($kind === 'bigint') {
+            $max = in_array($this->database->connection()->getDriverName(), ['mysql', 'mariadb'], true)
+                ? '18446744073709551615' : '9223372036854775807';
+
+            return preg_match('/\A(?:0|[1-9][0-9]*)\z/', $tenant) === 1
+                && (strlen($tenant) < strlen($max) || (strlen($tenant) === strlen($max) && strcmp($tenant, $max) <= 0));
+        }
+
+        return match ($kind) {
+            'uuid' => Str::isUuid($tenant),
+            'ulid' => Str::isUlid($tenant),
+            'string' => trim($tenant) !== '' && strlen($tenant) <= 64,
+        };
     }
 
     private function tenantMatches(mixed $stored, int|string|null $tenant): bool

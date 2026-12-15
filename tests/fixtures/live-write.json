@@ -3,7 +3,7 @@
   "id": "live_text_commit_then_hub_crash",
   "kind": "internal_protocol_scenario",
   "scope": {
-    "tenant_id": "school-7",
+    "tenant_id": "tenant-7",
     "project_id": "legal",
     "resource_id": "contract-17"
   },

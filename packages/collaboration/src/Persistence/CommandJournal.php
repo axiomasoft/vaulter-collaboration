@@ -18,6 +18,7 @@ use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\Drain\DrainState;
 use Vaulter\Collaboration\RoomOwnership;
 use Vaulter\Configuration\IdsOptions;
+use Vaulter\Configuration\TenancyOptions;
 use Vaulter\Contracts\Observability\TraceRecorder;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Access\CollaborationAccessPolicy;
@@ -513,7 +514,8 @@ final readonly class CommandJournal
 
     private function authorize(CommandActor $scope, LockedDocumentState $doc): bool
     {
-        if ($scope->tenant !== $doc->tenantId || $scope->driveId !== $doc->driveId || $scope->resourceId !== $doc->nodeId) {
+        if (($scope->tenant === null && $this->container->make(TenancyOptions::class)->enabled)
+            || $scope->tenant !== $doc->tenantId || $scope->driveId !== $doc->driveId || $scope->resourceId !== $doc->nodeId) {
             throw NodeNotFoundException::forId($scope->resourceId);
         }
         $user = $this->container->make(HostUserResolver::class)->find($scope->principal);
@@ -569,7 +571,7 @@ final readonly class CommandJournal
 
     private function acceptsTenantKey(string $tenant): bool
     {
-        if ($tenant === '' || strlen($tenant) > 64) {
+        if (trim($tenant) === '' || strlen($tenant) > 64) {
             return false;
         }
         $kind = $this->container->make(IdsOptions::class)->hostKeys;

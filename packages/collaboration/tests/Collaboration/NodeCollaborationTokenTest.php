@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
+use Illuminate\Support\Carbon;
 use Vaulter\Collaboration\Tests\Support\DocumentTestHelpers;
 use Vaulter\Documents\Actions\Documents\CreateDocumentAction;
 use Vaulter\Documents\Data\Documents\CreateDocumentInput;
@@ -87,26 +88,35 @@ it('issues a read-only session for a bare reader', function (): void {
 });
 
 it('issues a writable session for a writer (edit)', function (): void {
-    actAsCollaborator();
-    $node = grantedDocumentNode(level: RoleRegistry::WRITER);
+    // Freeze Carbon at current wall-clock time so grant->notAfter and RoomTokens::mint() share the same second
+    // while keeping exp ahead of CollaborationSession::assertGrant()'s time() check.
+    $oldNow = Carbon::getTestNow();
+    Carbon::setTestNow(Carbon::now());
 
-    $response = test()->postJson('api/vaulter/v1/documents/'.$node->getKey().'/collaboration/session')
-        ->assertCreated()
-        ->assertJsonPath('data.mode', 'write');
+    try {
+        actAsCollaborator();
+        $node = grantedDocumentNode(level: RoleRegistry::WRITER);
 
-    $claims = (array) JWT::decode($response->json('data.token'), new Key('shh-secret-at-least-32-bytes-long-for-hs256', 'HS256'));
-    expect($claims)->toMatchArray([
-        'sub' => '1',
-        'document_id' => (string) $node->getKey(),
-        'drive_id' => (string) $node->drive_id,
-        'tenant' => null,
-        'generation' => 1,
-        'schema_version' => 1,
-        'scope' => 'write',
-        'room' => 'vaulter.documents.'.$node->drive_id.'.'.$node->getKey().'.1',
-    ])->and((array) $claims['permissions_version'])->toBe(['drive' => 0, 'node' => 0, 'subject' => 0, 'global' => 0])
-        ->and($claims['jti'])->toBeString()->not->toBe('')
-        ->and($claims['exp'] - $claims['iat'])->toBe(300);
+        $response = test()->postJson('api/vaulter/v1/documents/'.$node->getKey().'/collaboration/session')
+            ->assertCreated()
+            ->assertJsonPath('data.mode', 'write');
+
+        $claims = (array) JWT::decode($response->json('data.token'), new Key('shh-secret-at-least-32-bytes-long-for-hs256', 'HS256'));
+        expect($claims)->toMatchArray([
+            'sub' => '1',
+            'document_id' => (string) $node->getKey(),
+            'drive_id' => (string) $node->drive_id,
+            'tenant' => null,
+            'generation' => 1,
+            'schema_version' => 1,
+            'scope' => 'write',
+            'room' => 'vaulter.documents.'.$node->drive_id.'.'.$node->getKey().'.1',
+        ])->and((array) $claims['permissions_version'])->toBe(['drive' => 0, 'node' => 0, 'subject' => 0, 'global' => 0])
+            ->and($claims['jti'])->toBeString()->not->toBe('')
+            ->and($claims['exp'] - $claims['iat'])->toBe(300);
+    } finally {
+        Carbon::setTestNow($oldNow);
+    }
 });
 
 it('issues a read-only session to an editor whose client speaks another schema version', function (): void {
