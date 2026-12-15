@@ -25,6 +25,7 @@ use Vaulter\Collaboration\Persistence\UpdateLog;
 use Vaulter\Collaboration\Revocation\PermissionVersion;
 use Vaulter\Collaboration\Revocation\PermissionVersions;
 use Vaulter\Collaboration\RoomOwnership;
+use Vaulter\Configuration\TenancyOptions;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\State\CollaborativeState;
 use Vaulter\Documents\State\LockedDocumentState;
@@ -72,6 +73,9 @@ final readonly class HubCommandController
             }
             $ids = $request->input('historical_client_ids');
             if ($ids !== null) {
+                if ($doc->tenantId === null && app(TenancyOptions::class)->enabled) {
+                    throw new RoomWriteConflict('invalid_tenant');
+                }
                 $base = $this->position($request->input('base_seq'), 'base_seq');
                 if ($head->headSeq !== $base) {
                     throw new RoomWriteConflict('base_moved');

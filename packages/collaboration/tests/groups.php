@@ -13,6 +13,7 @@ return [
         'Collaboration/HubProtocolTest.php',
         // The update log, receipts and heads: binary payloads, composite keys and the FOR UPDATE head lock.
         'Persistence',
+        'Postgres',
         // Compaction, drain, closing and prune of generations: the same tables, timestamps of leases and retirement.
         'Restore',
         'Diagnostics',

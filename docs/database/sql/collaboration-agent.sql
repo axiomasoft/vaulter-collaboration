@@ -1,5 +1,7 @@
 -- Целевая добавка закрытого модуля Collaboration для 3.5.
--- PostgreSQL / uuid7.bigint.v.on. Применить после collaboration.sql в выбранной схеме.
+-- PostgreSQL / uuid7.uuid.v.on. Применить после collaboration.sql в выбранной схеме.
+-- PostgreSQL UUID host-key profile. For other profiles, use the type returned by
+-- HostKeyColumns::sqlType (bigint, char(26) or varchar(64)) for each tenant_id.
 BEGIN;
 
 ALTER TABLE v_collaboration_heads
@@ -16,7 +18,7 @@ CREATE TABLE v_collaboration_client_ids (
     document_id uuid NOT NULL REFERENCES v_documents(id) ON DELETE CASCADE,
     generation bigint NOT NULL CHECK (generation BETWEEN 0 AND 9007199254740991),
     client_id bigint NOT NULL CHECK (client_id BETWEEN 1 AND 4294967295),
-    tenant_id bigint NOT NULL,
+    tenant_id uuid NOT NULL,
     writer_kind varchar(16) NOT NULL CHECK (writer_kind IN ('browser', 'server', 'historical')),
     effective_subject varchar(255) COLLATE "C",
     session_id uuid,
@@ -30,7 +32,7 @@ CREATE INDEX v_collaboration_client_ids_session
 
 CREATE TABLE v_collaboration_commands (
     id uuid PRIMARY KEY,
-    tenant_id bigint NOT NULL,
+    tenant_id uuid NOT NULL,
     project_scope varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(project_scope) BETWEEN 1 AND 255),
     effective_subject varchar(255) COLLATE "C" NOT NULL CHECK (octet_length(effective_subject) BETWEEN 1 AND 255),
     resource_id uuid NOT NULL,

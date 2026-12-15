@@ -2,7 +2,7 @@
 
 Vaulter Collaboration — universal protocol-neutral live-room engine (yjs/2, univer-sheets/1, future univer-docs/1 and univer-slides/1): PHP journal, fencing and room JWT, the Vue adapter, and the Hocuspocus hub.
 
-Private / proprietary channel for FlexCrm and Edufy.
+Private / proprietary distribution channel.
 
 ## Layout
 
