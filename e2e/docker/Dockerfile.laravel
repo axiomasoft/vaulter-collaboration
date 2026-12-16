@@ -1,6 +1,6 @@
 # Live Laravel host for the collab e2e stack — Orchestra Testbench served on Postgres.
 # The host PHP has no pdo_pgsql; this image provides it so the stand runs on Postgres.
-FROM php:8.4-cli
+FROM php:8.5-cli
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libpq-dev libonig-dev git unzip \
