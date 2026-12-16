@@ -209,11 +209,9 @@ jobs:
       matrix:
         postgres: ['18.7', '19.0']
         php: ['8.5', '8.6']
-        # Every PHP line on PG 18.7, PG 19.0 on the 8.4 floor: each PHP and each PG version is still
-        # exercised, without the full 3x2 cross product (6 -> 4 jobs).
+        # Every PHP line on PG 18.7, PG 19.0 on the 8.5 floor: each PHP and each PG version is still
+        # exercised, without the full 2x2 cross product (4 -> 3 jobs).
         exclude:
-          - php: '8.5'
-            postgres: '19.0'
           - php: '8.6'
             postgres: '19.0'
     services:
@@ -307,7 +305,7 @@ jobs:
           retention-days: 14
 
   mysql:
-    name: PHP 8.4 / MySQL 9.7
+    name: PHP 8.5 / MySQL 9.7
     # The log reads take row locks only on MySQL (UpdateLog), the lease column is TIMESTAMP(6) there and the
     # schema has MySQL-only DDL (CollaborationSchema), so the engine needs its own lane. The forked race
     # scenarios (group serial) are PostgreSQL-only (ForkRace) and do not run here.
