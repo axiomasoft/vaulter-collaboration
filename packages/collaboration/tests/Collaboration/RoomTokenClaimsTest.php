@@ -143,6 +143,7 @@ it('requires every claim, exactly typed', function (string $claim): void {
 })->with(['iss', 'aud', 'nbf', 'iat', 'exp', 'jti', 'protocol', 'state_format', 'sub_type', 'sub', 'room', 'document_id', 'drive_id', 'generation', 'schema_version', 'scope', 'permissions_version']);
 
 it('refuses a missing tenant claim and wrong or malformed values', function (): void {
+    $this->freezeTime();
     foreach ([
         'wrong protocol' => ['protocol' => 'yjs/3'],
         'bare protocol' => ['protocol' => 'yjs'],
