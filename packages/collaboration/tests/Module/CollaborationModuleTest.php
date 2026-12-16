@@ -57,7 +57,7 @@ function collaborationRoutes(Application $app): array
 
 function collaborationState(Application $app): ModuleState
 {
-    return array_values(array_filter($app->make(Kernel::class)->modules(), static fn (ModuleState $state): bool => $state->id->value === 'collaboration'))[0];
+    return array_first(array_filter($app->make(Kernel::class)->modules(), static fn (ModuleState $state): bool => $state->id->value === 'collaboration'));
 }
 
 it('declares an opt-in manifest that needs the documents module', function (): void {

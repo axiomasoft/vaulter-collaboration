@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Collaboration\Console;
 
 use Illuminate\Console\Command;
+use Override;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
 use Vaulter\ValueObjects\Access\Actor;
@@ -15,11 +16,13 @@ use Vaulter\ValueObjects\Access\Actor;
 #[Internal]
 final class StatusCommand extends Command
 {
+    #[Override]
     protected $signature = 'vaulter:collaboration:status
         {--node= : Inspect one document node ID}
         {--limit=50 : Maximum pending heads to report}
         {--json : Output JSON}';
 
+    #[Override]
     protected $description = 'Report collaboration room status, uncheckpointed backlog, and lease health.';
 
     public function handle(CollaborationDiagnostics $diagnostics): int

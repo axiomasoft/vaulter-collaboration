@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Collaboration\Console;
 
 use Illuminate\Console\Command;
+use Override;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
 use Vaulter\Database\VaulterDatabase;
@@ -18,11 +19,13 @@ use Vaulter\ValueObjects\Access\Actor;
 #[Internal]
 final class CheckpointCommand extends Command
 {
+    #[Override]
     protected $signature = 'vaulter:collaboration:checkpoint
         {node : Document node ID to checkpoint}
         {--deadline=30 : Seconds to wait for the hub to checkpoint the document}
         {--json : Output JSON}';
 
+    #[Override]
     protected $description = 'Request an immediate hub compaction checkpoint for a single collaborative document.';
 
     public function handle(CollaborationDiagnostics $diagnostics, VaulterDatabase $database): int
