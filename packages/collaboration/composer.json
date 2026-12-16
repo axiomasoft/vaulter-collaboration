@@ -31,7 +31,7 @@
         "axiomasoft/vaulter-drive": "^1.0",
         "firebase/php-jwt": "^7.0",
         "open-telemetry/sdk": "^1.16.1",
-        "php": ">=8.4 <8.7"
+        "php": ">=8.5 <8.7"
     },
     "require-dev": {
         "opis/json-schema": "^2.4",

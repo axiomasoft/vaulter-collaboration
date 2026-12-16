@@ -12,7 +12,7 @@ set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 workspace=$(dirname "$root")
 owner=${VAULTER_ECOSYSTEM_OWNER:-axiomasoft}
-packman_version=$(jq -er '.repositories[] | select(.url == "../packman/packages/*") | .options.versions["axiomasoft/packman"]' "$root/composer.json")
+packman_ref=909b7472e57af20eb65e85bbc7434a2c912655bb
 
 auth=()
 if [[ -n "${VAULTER_READ_TOKEN:-}" ]]; then
@@ -34,5 +34,5 @@ fetch_dependency() {
     echo "checkout-ecosystem: $directory at $ref ($(git -C "$destination" rev-parse --short HEAD))"
 }
 
-fetch_dependency packman packman "refs/tags/v$packman_version"
+fetch_dependency packman packman "$packman_ref"
 fetch_dependency vaulter vaulter "${VAULTER_REF:-refs/heads/main}"

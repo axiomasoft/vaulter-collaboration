@@ -7,6 +7,7 @@ namespace Vaulter\Collaboration\Console;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Sleep;
+use Override;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Drain\DrainState;
@@ -34,10 +35,12 @@ use Vaulter\Documents\State\PendingMarker;
 #[Internal]
 final class DrainCommand extends Command
 {
+    #[Override]
     protected $signature = 'vaulter:collaboration:drain
         {--deadline=30 : Seconds to wait for the hub to checkpoint every pending document}
         {--release : Remove the draining flag: appends are accepted again}';
 
+    #[Override]
     protected $description = 'Refuse new collaboration updates and checkpoint every pending document through the hub before the module is switched off.';
 
     public function handle(DrainState $state, PendingDocuments $documents, CompactionLeases $leases, DrainWaiter $waiter, CollaborationOptions $config, VaulterDatabase $database): int

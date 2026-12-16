@@ -158,7 +158,7 @@ jobs:
       - name: Setup PHP and Composer
         uses: $/.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
           coverage: none
 
       - name: Validate composer.json
@@ -192,7 +192,7 @@ jobs:
           {
             echo "## Quality"
             echo
-            echo "Stop-cranes, composer validate, Pint, PHPStan, Rector, hub check, actionlint and zizmor ran on PHP 8.4 / Node 26.13.1."
+            echo "Stop-cranes, composer validate, Pint, PHPStan, Rector, hub check, actionlint and zizmor ran on PHP 8.5 / Node 26.13.1."
           } >> "$GITHUB_STEP_SUMMARY"
 
   php:
@@ -208,12 +208,10 @@ jobs:
       fail-fast: false
       matrix:
         postgres: ['18.7', '19.0']
-        php: ['8.4', '8.5', '8.6']
-        # Every PHP line on PG 18.7, PG 19.0 on the 8.4 floor: each PHP and each PG version is still
-        # exercised, without the full 3x2 cross product (6 -> 4 jobs).
+        php: ['8.5', '8.6']
+        # Every PHP line on PG 18.7, PG 19.0 on the 8.5 floor: each PHP and each PG version is still
+        # exercised, without the full 2x2 cross product (4 -> 3 jobs).
         exclude:
-          - php: '8.5'
-            postgres: '19.0'
           - php: '8.6'
             postgres: '19.0'
     services:
@@ -255,7 +253,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           extensions: pdo_pgsql, pgsql, pdo_sqlite, sqlite3, pcntl, posix
-          coverage: ${{ matrix.php == '8.4' && matrix.postgres == '18.7' && 'pcov' || 'none' }}
+          coverage: ${{ matrix.php == '8.5' && matrix.postgres == '18.7' && 'pcov' || 'none' }}
 
       - name: Install PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
@@ -287,7 +285,7 @@ jobs:
 
       - name: Pest (PostgreSQL, parallel pass and serial race scenarios, nothing skipped)
         env:
-          WITH_COVERAGE: ${{ matrix.php == '8.4' && matrix.postgres == '18.7' && '1' || '0' }}
+          WITH_COVERAGE: ${{ matrix.php == '8.5' && matrix.postgres == '18.7' && '1' || '0' }}
         run: |
           psql -v ON_ERROR_STOP=1 -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
           if [[ "$WITH_COVERAGE" == 1 ]]; then
@@ -298,7 +296,7 @@ jobs:
           fi
 
       - name: Upload coverage
-        if: matrix.php == '8.4' && matrix.postgres == '18.7'
+        if: matrix.php == '8.5' && matrix.postgres == '18.7'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-php-pgsql
@@ -307,7 +305,7 @@ jobs:
           retention-days: 14
 
   mysql:
-    name: PHP 8.4 / MySQL 9.7
+    name: PHP 8.5 / MySQL 9.7
     # The log reads take row locks only on MySQL (UpdateLog), the lease column is TIMESTAMP(6) there and the
     # schema has MySQL-only DDL (CollaborationSchema), so the engine needs its own lane. The forked race
     # scenarios (group serial) are PostgreSQL-only (ForkRace) and do not run here.
@@ -347,7 +345,7 @@ jobs:
       - name: Setup PHP and Composer
         uses: $/.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
           extensions: pdo_mysql, pdo_sqlite, sqlite3, pcntl, posix
           coverage: none
 
@@ -445,7 +443,7 @@ jobs:
       - name: Setup PHP and Composer
         uses: $/.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
           extensions: pdo_pgsql, pgsql, pdo_sqlite, sqlite3, pcntl, posix
           coverage: none
 
@@ -477,7 +475,7 @@ jobs:
       - name: Setup PHP and Composer
         uses: $/.github/actions/setup-php
         with:
-          php-version: "8.4"
+          php-version: "8.5"
           extensions: pdo_pgsql, pgsql, pdo_sqlite, sqlite3, pcntl, posix
           coverage: none
 

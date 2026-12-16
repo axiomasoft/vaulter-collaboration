@@ -6,6 +6,7 @@ namespace Vaulter\Collaboration\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
+use Override;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Persistence\RetiredGenerations;
@@ -23,9 +24,11 @@ use Vaulter\Collaboration\Persistence\RetiredGenerations;
 #[Internal]
 final class PruneGenerationsCommand extends Command
 {
+    #[Override]
     protected $signature = 'vaulter:collaboration:prune
         {--dry-run : Report what would be pruned without deleting}';
 
+    #[Override]
     protected $description = 'Delete the log and receipts of closed collaboration generations past their grace.';
 
     public function handle(RetiredGenerations $generations, CollaborationOptions $config): int
