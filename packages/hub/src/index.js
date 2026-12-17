@@ -4,6 +4,7 @@ import { Throttle } from '@hocuspocus/extension-throttle'
 import * as backendModule from './backend.js'
 import { config, isOriginAllowed, validateConfig } from './config.js'
 import { createControlChannel } from './control.js'
+import { registryFor } from './document-projections.js'
 import { createLimits, isAwarenessUpdate, isSyncRequest, isWriteMessage, LIMIT } from './limits.js'
 import { createBackendStatus, createManagement, createReadiness, instrumentBackend } from './management.js'
 import { createHubMetrics, roomStats } from './metrics.js'
@@ -230,9 +231,10 @@ function tokenExpired() {
  * (src/revocation.js) is made with the same backend unless given; `revocationOptions` (clock,
  * timers, sleep, registry) tune the one made here.
  */
-export function createHooks({ backend = backendModule, log = console, persistence = null, draining = () => false, limits = null, revocation = null, revocationOptions = {}, ...options } = {}) {
+export function createHooks({ documentProjections, backend = backendModule, log = console, persistence = null, draining = () => false, limits = null, revocation = null, revocationOptions = {}, ...options } = {}) {
+  const projections = registryFor(documentProjections)
   const limit = limits ?? persistence?.limits ?? createLimits(options.conf ?? config)
-  const store = persistence ?? createPersistence({ backend, log, limits: limit, ...options })
+  const store = persistence ?? createPersistence({ backend, log, limits: limit, ...options, documentProjections: projections })
   const revoke = revocation ?? createRevocation({
     backend,
     backendOptions: options.backendOptions ?? {},
@@ -533,9 +535,10 @@ export function websocketOptions() {
  * `backend`, `draining` and `redisClients` are boot()'s (the instrumented client, the coordinator's
  * state, the Redis clients /readyz watches).
  */
-async function buildServer({ hooks = null, backend = backendModule, draining = () => false, redisClients = [] } = {}) {
+async function buildServer({ documentProjections, hooks = null, backend = backendModule, draining = () => false, redisClients = [] } = {}) {
+  const projections = registryFor(documentProjections)
   const extensions = await buildExtensions({ redisClients })
-  const serverHooks = hooks ?? createHooks({ backend, draining, redisOrigins: redisExtensionsOf(extensions) })
+  const serverHooks = hooks ?? createHooks({ documentProjections: projections, backend, draining, redisOrigins: redisExtensionsOf(extensions) })
   const server = new Server({
     name: config.instanceName,
     port: config.port,
@@ -575,7 +578,8 @@ const LOOPBACK = Object.freeze(['127.0.0.1', '::1', 'localhost'])
  * listener and the shutdown coordinator, which takes SIGTERM/SIGINT from `processRef` and ends the
  * process through `exit`. Every backend answer feeds the readiness (src/management.js).
  */
-async function boot({ processRef = process, exit = (code) => process.exit(code) } = {}) {
+async function boot({ documentProjections, processRef = process, exit = (code) => process.exit(code) } = {}) {
+  const projections = registryFor(documentProjections)
   const problems = validateConfig()
   if (problems.length > 0) {
     // eslint-disable-next-line no-console
@@ -602,13 +606,15 @@ async function boot({ processRef = process, exit = (code) => process.exit(code) 
   })
   const backend = instrumentBackend(backendModule, { status, onAppend: (seconds) => metrics.appendLatency.observe(seconds) })
   const redisClients = []
-  const server = await buildServer({ backend, draining, redisClients })
+  const server = await buildServer({ documentProjections: projections, backend, draining, redisClients })
   persistence = server.vaulterPersistence
 
   const worker = createWorker({
+    documentProjections: projections,
     backend,
     events: {
       protocolMismatch: () => persistence.reportProtocolMismatch(),
+      projectionMismatch: persistence.suspendHostWrites,
       compacted: ({ seconds }) => metrics.compactionSeconds.observe(seconds),
       published: (outcome) => persistence.broadcastCheckpoint(outcome),
     },

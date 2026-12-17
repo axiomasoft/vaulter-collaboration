@@ -55,10 +55,10 @@ function leaseEntry(document) {
 }
 
 /** Run `node src/cli.js …args` in the hub directory with only `env` (plus PATH) set. */
-function runCli(args, env = {}) {
+function runCli(args, env = {}, launcher = ['src/cli.js']) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now()
-    const child = spawn(process.execPath, ['src/cli.js', ...args], {
+    const child = spawn(process.execPath, [...launcher, ...args], {
       cwd: HUB,
       env: { PATH: process.env.PATH, NODE_ENV: 'test', DOTENV_CONFIG_PATH: '/nonexistent/.env', ...env },
     })
@@ -192,4 +192,29 @@ test('the package names the cli as its bin and the image runs it, serving by def
   assert.match(readFileSync(new URL('../src/cli.js', import.meta.url), 'utf8'), /^#!\/usr\/bin\/env node\n/)
   assert.match(dockerfile, /^ENTRYPOINT \["node", "src\/cli\.js"\]$/m)
   assert.match(dockerfile, /^CMD \["serve"\]$/m)
+})
+
+test('a project launcher supplies immutable registrations to compact --pending through the public CLI export', async t => {
+  const doc = new Y.Doc()
+  doc.getMap('items').set('a', 1)
+  const bytes = Y.encodeStateAsUpdate(doc)
+  doc.destroy()
+  const entry = {
+    ...leaseEntry('42'), profile: 'strict', type: 'fixture/items', state_format: 'yjs-update-v2',
+    checkpoint: null, checkpoint_seq: 0, head_seq: 1,
+    tail: [{ seq: 1, payload: b64(bytes), sha256: crypto.createHash('sha256').update(bytes).digest('hex') }],
+  }
+  const { mock, env } = await backend(t, {
+    'compaction/lease': (call, n) => ({ status: 200, body: n === 1 ? [entry] : [] }),
+    checkpoint: () => ({ status: 200, body: { checkpoint_version: 8, marker_cleared: true } }),
+  })
+  const run = await runCli([], env, ['--input-type=module', '-e', `
+    import { main } from '@vaulter/collaboration-hub/cli'
+    process.exitCode = await main(['compact', '--pending', '--deadline=2'], { documentProjections: [{
+      documentType: 'fixture/items', schemaVersion: 1, stateFormat: 'yjs-update-v2', seed() {},
+      project(doc, ctx) { return { items: Object.fromEntries(ctx.readMapRoot('items', ['items'])) } },
+    }] })
+  `])
+  assert.equal(run.code, 0, run.stderr)
+  assert.deepEqual(endpoint(mock, 'checkpoint')[0].body.content, { items: { a: 1 } })
 })

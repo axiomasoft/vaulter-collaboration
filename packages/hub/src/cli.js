@@ -96,7 +96,7 @@ function line(outcome) {
  * `compact --pending`: compaction passes until the backend leases nothing (0) or the deadline (1).
  * `out`/`err` receive whole lines; the worker's log goes to `err`.
  */
-export async function compactPending({ deadlineSeconds, conf = config, out, err, workerOptions = {} }) {
+export async function compactPending({ documentProjections, deadlineSeconds, conf = config, out, err, workerOptions = {} }) {
   const problems = validateCompactConfig(conf)
 
   if (problems.length > 0) {
@@ -107,6 +107,7 @@ export async function compactPending({ deadlineSeconds, conf = config, out, err,
 
   const log = { error: (message) => err(message), warn: (message) => err(message), info: (message) => out(message) }
   const worker = createWorker({
+    documentProjections,
     conf,
     log,
     events: { outcome: (outcome) => out(line(outcome)) },
@@ -141,7 +142,7 @@ export async function compactPending({ deadlineSeconds, conf = config, out, err,
 }
 
 /** Run the command line `argv` (without node and the script); resolves the exit code. */
-export async function main(argv, { out = (text) => process.stdout.write(`${text}\n`), err = (text) => process.stderr.write(`${text}\n`) } = {}) {
+export async function main(argv, { documentProjections, out = (text) => process.stdout.write(`${text}\n`), err = (text) => process.stderr.write(`${text}\n`) } = {}) {
   let parsed
 
   try {
@@ -164,14 +165,14 @@ export async function main(argv, { out = (text) => process.stdout.write(`${text}
 
   if (parsed.command === 'serve') {
     const { boot } = await import('./index.js')
-    await boot()
+    await boot({ documentProjections })
 
     // The hub runs until a signal stops it: the shutdown coordinator (src/shutdown.js) drains it and
     // exits the process.
     return null
   }
 
-  return compactPending({ deadlineSeconds: parsed.deadlineSeconds, out, err })
+  return compactPending({ documentProjections, deadlineSeconds: parsed.deadlineSeconds, out, err })
 }
 
 function isEntrypoint() {

@@ -1,5 +1,6 @@
 import os from 'node:os'
 import * as backendModule from './backend.js'
+import { registryFor } from './document-projections.js'
 import { CompactionError, compactLease, REFUSAL } from './compaction.js'
 import { config as defaultConfig } from './config.js'
 import { retryPolicy, withRetry } from './retry.js'
@@ -76,9 +77,11 @@ export function createWorker({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   random = Math.random,
   hubId = defaultHubId(conf),
+  documentProjections,
   compact = compactLease,
   events = {},
 } = {}) {
+  const projections = registryFor(documentProjections)
   const policy = retryPolicy(conf)
   const batch = conf.compactionBatch ?? 10
   const intervalMs = conf.compactionIntervalMs ?? 2000
@@ -190,10 +193,13 @@ export function createWorker({
     let compacted
 
     try {
-      compacted = compact(entry)
+      compacted = compact(entry, projections)
     } catch (error) {
       const reason = error instanceof CompactionError ? error.reason : 'error'
 
+      if (reason === REFUSAL.UNKNOWN_TYPE || reason === REFUSAL.PROJECTION_LOSS) {
+        emit('projectionMismatch', entry.type)
+      }
       counters.failures++
       if (reason === REFUSAL.PROJECTION_LOSS) {
         counters.projectionLosses++
@@ -271,6 +277,7 @@ export function createWorker({
       return result(entry, OUTCOME.CONFLICT, { status: 409, code: answer.code ?? null, retryAt: lapsesAt })
     }
 
+    emit('projectionMismatch', entry.type)
     counters.rejected++
     log.error?.(`Vaulter collab compaction: the backend refused the checkpoint of ${label} (${describe(answer)})`)
 

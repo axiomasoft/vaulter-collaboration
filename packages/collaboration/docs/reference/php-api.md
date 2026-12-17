@@ -32,3 +32,20 @@ code with a persisted route should use it. User-facing reads still go through `s
 ## Additional reference rows
 
 | Collaboration | `CollaborationDriver` (documents) | container binding, `config('vaulter-collaboration.driver')` |
+
+## Host Yjs documents
+
+`CollaborationOptions::supportsHostYjsDocument(string $documentType, string $stateFormat, int $schemaVersion): bool`
+checks a strict room against `vaulter-collaboration.host_yjs_documents`. The default is empty.
+
+```php
+'strict_profile' => true,
+'host_yjs_documents' => [
+    'example/items' => ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2']],
+],
+```
+
+Register the same type with Documents and deploy its matching Hub projection before enabling grants.
+Each key uses the Documents vendor/name syntax outside the reserved `vaulter/` namespace.
+Versions must be distinct positive JavaScript-safe integers. Host checkpoints use V2.
+The driver's usual permission, generation and lease checks still apply.
