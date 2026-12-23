@@ -767,3 +767,33 @@ test('a missing sequence number prevents publishing later updates until the gap 
   assert.equal(sequence.appliedSeq, 22)
   assert.equal(textOf(room).toString(), textOf(author).toString())
 })
+
+test('strict room derives edit positions from the accepted branch and ignores caller attribution', async (t) => {
+  const base = fixture()
+  const room = new Y.Doc()
+  const checkpoint = Buffer.from(Y.encodeStateAsUpdate(base)).toString('base64')
+  const seen = []
+  const sequence = createRoomSequencer({
+    room, generation: 3,
+    load: async () => ({ generation: 3, checkpoint, checkpoint_seq: 1, head_seq: 1, tail: [] }),
+    append: async update => {
+      seen.push(update.editRanges)
+      return { seq: seen.length + 1 }
+    },
+  })
+  t.after(() => { sequence.close(); room.destroy(); base.destroy() })
+  await sequence.catchUp()
+  base.clientID = browserId
+  for (const edit of [text => text.insert(4, 'secret'), text => text.delete(5, 2), text => text.format(0, 2, { italic: {} })]) {
+    const vector = Y.encodeStateVector(base)
+    edit(textOf(base))
+    const bytes = Y.encodeStateAsUpdate(base, vector)
+    await sequence.submitUpdate({ bytes, boundClientId: browserId, sha256: sha256Hex(bytes), editRanges: { actor: 'forged' } })
+  }
+  const range = { path: [0, 0], unit: 'text', offset: 4, insert: 6, remove: 0, format: 0 }
+  assert.deepEqual(seen, [
+    { ranges: [range], truncated: false },
+    { ranges: [{ ...range, offset: 5, insert: 0, remove: 2 }], truncated: false },
+    { ranges: [{ ...range, offset: 0, insert: 0, format: 2 }], truncated: false },
+  ])
+})

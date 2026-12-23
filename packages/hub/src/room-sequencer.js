@@ -7,6 +7,7 @@ import { updateYFragment } from 'y-prosemirror'
 import * as Y from 'yjs'
 import { projectHost } from './document-projections.js'
 import { applyCheckpoint, COMMITTED_ORIGIN, LOAD_ORIGIN, sha256Hex } from './persistence.js'
+import { applyWithEditRanges } from './edit-ranges.js'
 import { validReviewUpdate } from './review-validation.js'
 import { checkReviewMarks, extensionsFor, FIELD, isRecord, isReviewMark, lostAttributes, REVIEW_STRUCTURE, REVIEW_SUGGESTION } from './schema.js'
 
@@ -509,19 +510,21 @@ export function createRoomSequencer({
 
       let rebased = false
       for (;;) {
-        const { base, overlaps, copy } = await enqueue(async () => {
+        const { base, overlaps, copy, editRanges } = await enqueue(async () => {
           if (appliedSeq < 0) await catchUp()
           const clock = Y.decodeStateVector(Y.encodeStateVector(room)).get(boundClientId) ?? 0
           const overlaps = decoded.structs.some((item) => item.id.clock < clock)
           if (overlaps) return { base: appliedSeq, overlaps, copy: null }
           const copy = cloneRoom(room)
           try {
-            Y.applyUpdate(copy, bytes, LOAD_ORIGIN)
-            complete(copy)
             const host = projection()
+            let editRanges
+            if (!host && resolveType() === 'vaulter/rich-text') editRanges = applyWithEditRanges(copy, bytes, LOAD_ORIGIN)
+            else Y.applyUpdate(copy, bytes, LOAD_ORIGIN)
+            complete(copy)
             if (host) projectHost(host, copy)
             else if (!validReviewUpdate(room, copy, subject, resolveType())) throw refusal('invalid_update')
-            return { base: appliedSeq, overlaps, copy }
+            return { base: appliedSeq, overlaps, copy, editRanges }
           } catch (error) {
             copy.destroy()
             throw error
@@ -545,7 +548,7 @@ export function createRoomSequencer({
           onCasAttempt()
           try {
             // Overlapping clocks are accepted only when PHP has the exact receipt.
-            const receipt = await append({ ...envelope, boundClientId, bytes, baseSeq: base, receiptOnly: overlaps })
+            const receipt = await append({ ...envelope, boundClientId, bytes, baseSeq: base, receiptOnly: overlaps, editRanges })
             assertOpen()
             if (!Number.isSafeInteger(receipt.seq) || receipt.seq < 1 ||
                 (receipt.sha256 !== undefined && receipt.sha256 !== hash)) throw refusal('invalid_receipt')

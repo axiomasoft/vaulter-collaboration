@@ -464,8 +464,9 @@ function updateReceiptMatches(ack, generation, updateId, sha256) {
  * Throws when there is no answer (network error, `timeoutMs` elapsed) — src/retry.js reads that
  * as retryable.
  */
-export async function append({ token, room, generation, updateId, sha256, payload, origin = 'client', seedStateVersion, ownerId, fence, baseSeq, boundClientId, clientSession, receiptOnly }, options = {}) {
+export async function append({ token, room, generation, updateId, sha256, payload, origin = 'client', seedStateVersion, ownerId, fence, baseSeq, boundClientId, clientSession, receiptOnly, editRanges }, options = {}) {
   const body = { room, generation, update_id: updateId, sha256, payload, origin }
+  if (ownerId !== undefined && origin === 'client' && editRanges) body.edit_ranges = editRanges
   if (ownerId !== undefined) {
     Object.assign(body, { owner_id: ownerId, owner_fence: fence, base_seq: baseSeq, bound_client_id: boundClientId, client_session_id: clientSession, receipt_only: receiptOnly })
   }
