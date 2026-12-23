@@ -89,7 +89,7 @@ test('tracks whole-node deletions and truncates cleanly past 12 ranges', () => {
   Y.applyUpdate(scratchDel, snapshot)
   const delRanges = applyWithEditRanges(scratchDel, Y.encodeStateAsUpdate(delDoc, vDel), 'test')
   assert.deepEqual(delRanges, {
-    ranges: [{ path: [], unit: 'node', offset: 2, insert: 0, remove: 1, format: 0 }],
+    ranges: [{ path: [], unit: 'node', offset: 2, insert: 0, remove: 1, format: 0, block_id: 'blk-2' }],
     truncated: false,
   })
 
@@ -107,4 +107,18 @@ test('tracks whole-node deletions and truncates cleanly past 12 ranges', () => {
   const manyRanges = applyWithEditRanges(scratchMany, Y.encodeStateAsUpdate(manyDoc, vMany), 'test')
   assert.equal(manyRanges.truncated, true)
   assert.equal(manyRanges.ranges.length, 12)
+})
+
+test('never binds a duplicate or reassigned identity to the editing actor', () => {
+  const base = new Y.Doc()
+  const root = base.getXmlFragment(FIELD)
+  root.insert(0, [makeParagraph('A', 'a'), makeParagraph('B', 'b')])
+  const scratch = new Y.Doc()
+  Y.applyUpdate(scratch, Y.encodeStateAsUpdate(base))
+  const v = Y.encodeStateVector(base)
+  root.get(0).setAttribute('blockId', 'b')
+  root.get(1).get(0).insert(1, '!')
+  const result = applyWithEditRanges(scratch, Y.encodeStateAsUpdate(base, v), 'test')
+  assert.ok(result.ranges.length)
+  assert.ok(result.ranges.every(r => !r.block_id))
 })
