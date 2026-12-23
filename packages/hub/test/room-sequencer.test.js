@@ -790,7 +790,7 @@ test('strict room derives edit positions from the accepted branch and ignores ca
     const bytes = Y.encodeStateAsUpdate(base, vector)
     await sequence.submitUpdate({ bytes, boundClientId: browserId, sha256: sha256Hex(bytes), editRanges: { actor: 'forged' } })
   }
-  const range = { path: [0, 0], unit: 'text', offset: 4, insert: 6, remove: 0, format: 0 }
+  const range = { path: [0, 0], unit: 'text', offset: 4, insert: 6, remove: 0, format: 0, block_id: 'terms' }
   assert.deepEqual(seen, [
     { ranges: [range], truncated: false },
     { ranges: [{ ...range, offset: 5, insert: 0, remove: 2 }], truncated: false },
