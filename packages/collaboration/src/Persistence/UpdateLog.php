@@ -204,6 +204,17 @@ final readonly class UpdateLog
     }
 
     /**
+     * Return the separated document stateVersion and journal coordinates (generation, headSeq, checkpointSeq).
+     *
+     * @throws NodeNotFoundException               the node is gone or in the trash
+     * @throws CollaborationEpochMismatchException the generation is not the document's current one, or it was retired
+     */
+    public function cursor(int|string $nodeId, int $generation): CommittedCursor
+    {
+        return CommittedCursor::fromSnapshot($this->snapshot($nodeId, $generation));
+    }
+
+    /**
      * The checkpoint and the committed tail (C, H] of the locked document's current generation, read in the caller's
      * transaction, which took `$locked` with CollaborativeState::lock() (the compaction lease reads it so).
      *

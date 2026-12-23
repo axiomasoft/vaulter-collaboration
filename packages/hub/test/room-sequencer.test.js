@@ -727,3 +727,43 @@ test('an unrecognized Yjs transaction fences the strict room', async () => {
   room.destroy()
   base.destroy()
 })
+
+test('a missing sequence number prevents publishing later updates until the gap is filled', async (t) => {
+  const base = fixture()
+  const author = new Y.Doc()
+  const room = new Y.Doc()
+  t.after(() => { base.destroy(); author.destroy(); room.destroy() })
+
+  const checkpoint = Buffer.from(Y.encodeStateAsUpdate(base)).toString('base64')
+  Y.applyUpdate(author, Y.encodeStateAsUpdate(base))
+  author.clientID = browserId
+
+  const record = (seq, insertText) => {
+    const vector = Y.encodeStateVector(author)
+    textOf(author).insert(textOf(author).length, insertText)
+    const bytes = Y.encodeStateAsUpdate(author, vector)
+    return { seq, payload: Buffer.from(bytes).toString('base64'), sha256: sha256Hex(bytes) }
+  }
+
+  const r20 = record(20, ' [20]')
+  const r21 = record(21, ' [21]')
+  const r22 = record(22, ' [22]')
+
+  let log = { generation: 4, checkpoint_seq: 19, head_seq: 19, checkpoint, tail: [] }
+  const sequence = createRoomSequencer({ room, generation: 4, load: async () => log })
+  t.after(() => sequence.close())
+  await sequence.catchUp()
+  assert.equal(sequence.appliedSeq, 19)
+
+  // Drop position 20 while presenting 21 and 22: neither 21 nor 22 may be published.
+  log = { generation: 4, checkpoint_seq: 19, head_seq: 22, checkpoint, tail: [r21, r22] }
+  await assert.rejects(sequence.catchUp(), { code: 'log_gap' })
+  assert.equal(sequence.appliedSeq, 19)
+  assert.doesNotMatch(textOf(room).toString(), /\[21\]|\[22\]/)
+
+  // Load the covering tail including 20: state converges exactly to the author document.
+  log = { generation: 4, checkpoint_seq: 19, head_seq: 22, checkpoint, tail: [r20, r21, r22] }
+  await sequence.catchUp()
+  assert.equal(sequence.appliedSeq, 22)
+  assert.equal(textOf(room).toString(), textOf(author).toString())
+})
