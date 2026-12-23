@@ -129,16 +129,30 @@ final readonly class CollaborationOptions implements OptionsFactory
             }
 
             $validator->rejectUnknownKeys($entry, ['schema_versions', 'state_formats'], $key);
-            $versions = $entry['schema_versions'] ?? null;
-            if (!is_array($versions) || !array_is_list($versions) || $versions === []
-                || !array_all($versions, static fn (mixed $v): bool => is_int($v) && $v > 0 && $v <= 9007199254740991)
-                || count(array_unique($versions)) !== count($versions)) {
+            if (!self::isValidSchemaVersionList($entry['schema_versions'] ?? null)) {
                 $validator->add($key.'.schema_versions', 'must be a nonempty list of distinct positive safe integers');
             }
             if (($entry['state_formats'] ?? null) !== ['yjs-update-v2']) {
                 $validator->add($key.'.state_formats', 'must contain only yjs-update-v2');
             }
         }
+    }
+
+    private static function isValidSchemaVersionList(mixed $versions): bool
+    {
+        if (!is_array($versions) || !array_is_list($versions) || $versions === []) {
+            return false;
+        }
+
+        $seen = [];
+        foreach ($versions as $v) {
+            if (!is_int($v) || $v <= 0 || $v > 9007199254740991 || isset($seen[$v])) {
+                return false;
+            }
+            $seen[$v] = true;
+        }
+
+        return true;
     }
 
     /** Host context is captured as values; this snapshot never retains the config repository. */
