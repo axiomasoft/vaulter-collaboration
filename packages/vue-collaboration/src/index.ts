@@ -38,6 +38,16 @@ export type {
 // Retired-generation draft recovery
 export { extractDraftText, inspectDraft, materializeDraftDoc } from './draft'
 export type { CollaborationDraftPreview } from './draft'
+export { computeDurableThrough, createIndexedDbDraftStore, draftBranchKeyTuple } from './draft-store'
+export type {
+  DraftBranchKey,
+  DraftBranchKeyTuple,
+  DraftBranchScope,
+  DraftEnvelopeRecord,
+  DraftStore,
+  DraftStoreAck,
+  DraftStoreResult,
+} from './draft-store'
 
 // Composable
 export { CollaborationCancelledError, useCollaboration } from './useCollaboration'

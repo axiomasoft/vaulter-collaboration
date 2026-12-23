@@ -89,6 +89,10 @@ export interface EnvelopeQueue {
   readonly stopReason: string | null
   /** Monotonic local edit counter for correlating acks and peer telemetry. */
   readonly localClock: number
+  /** Highest contiguous local step durably persisted in the local DraftStore. */
+  readonly durableThrough: number
+  /** Record that a local step has been durably persisted in the local DraftStore. */
+  markStepDurable: (step: number) => void
   /** The hub tells that it takes no writes right now (draining, backend unavailable, …). */
   readonly writesStopped: boolean
   /** Set once the queue cannot keep the edits safe; local edits are no longer queued. */
@@ -158,6 +162,7 @@ export function strictWriterId(value: unknown): value is number {
 }
 
 interface QueuedUpdate {
+  seq: number
   id: string
   hash: string
   base64: string
@@ -184,6 +189,7 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
   let profile: 'standard' | 'strict' | null = null
   let stopReason: string | null = null
   let localClock = 0
+  const durableSteps = new Set<number>()
   let failure: EnvelopeFailure | null = null
   let attempt = 0
   let cancelRetry: (() => void) | null = null
@@ -251,10 +257,10 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
       return
     }
 
-    const entry: QueuedUpdate = {
-      id: newId(), hash: digest(update), base64: toBase64(update), size: update.byteLength, rejected: false,
-    }
     localClock += 1
+    const entry: QueuedUpdate = {
+      seq: localClock, id: newId(), hash: digest(update), base64: toBase64(update), size: update.byteLength, rejected: false,
+    }
     queue.push(entry)
     bytes += entry.size
     send(entry)
@@ -357,6 +363,19 @@ export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueu
     get profile() { return profile },
     get stopReason() { return stopReason },
     get localClock() { return localClock },
+    get durableThrough() {
+      let cursor = 0
+      while (cursor < localClock && durableSteps.has(cursor + 1)) {
+        cursor += 1
+      }
+      return cursor
+    },
+    markStepDurable(step) {
+      if (Number.isSafeInteger(step) && step >= 1 && step <= localClock) {
+        durableSteps.add(step)
+        changed()
+      }
+    },
     get writesStopped() { return writesStopped },
     get failure() { return failure },
     bind(next) {

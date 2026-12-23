@@ -50,6 +50,8 @@ export interface CollaborationEvidence extends BaseCollaborationEvidence {
   readonly profile: 'standard' | 'strict' | null
   readonly stopReason: string | null
   readonly lastReceipt: EnvelopeReceipt | null
+  readonly localSaved?: boolean
+  readonly durableThrough?: number
 }
 
 export interface DurabilityEvidenceInput {
@@ -71,6 +73,8 @@ export interface DurabilityEvidenceInput {
   lastCheckpointedAt: string | null
   lastCheckpointedRevisionId: string | null
   lastReceipt: EnvelopeReceipt | null
+  localSaved?: boolean
+  durableThrough?: number
 }
 
 export function deriveDurabilityEvidence(input: DurabilityEvidenceInput): CollaborationEvidence {
@@ -111,5 +115,7 @@ export function deriveDurabilityEvidence(input: DurabilityEvidenceInput): Collab
     profile: input.profile,
     stopReason: input.stopReason,
     lastReceipt: input.lastReceipt,
+    localSaved: input.localSaved ?? false,
+    durableThrough: input.durableThrough ?? 0,
   })
 }

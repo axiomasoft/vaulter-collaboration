@@ -1,6 +1,7 @@
 import { computed, type ComputedRef } from 'vue'
 import type { CollaborationAdapter, CollaborationHandle, VaulterClient } from '@vaulter/vue'
 import type { CollaborationTransportOptions } from './transport'
+import type { DraftStore } from './draft-store'
 import { useCollaboration, type EnvelopeSettings, type UseCollaborationOptions, type UseCollaborationReturn } from './useCollaboration'
 import type { UndoManager } from 'yjs'
 
@@ -13,6 +14,8 @@ export interface CreateCollaborationAdapterOptions {
   envelope?: EnvelopeSettings
   /** Opt into keeping pending edits and retired drafts in the browser's IndexedDB. */
   draftPersistence?: UseCollaborationOptions['draftPersistence']
+  /** Optional custom durable DraftStore implementation. */
+  draftStore?: DraftStore
 }
 
 export type VueCollaborationHandle = Omit<CollaborationHandle, 'draftPersistence'>
@@ -58,6 +61,7 @@ export function createCollaborationAdapter(options: CreateCollaborationAdapterOp
         providers: options.providers,
         envelope: options.envelope,
         draftPersistence: options.draftPersistence,
+        draftStore: options.draftStore,
       })
 
       try {

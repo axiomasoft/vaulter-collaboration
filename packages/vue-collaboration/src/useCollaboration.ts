@@ -3,6 +3,7 @@ import { computed, ref, shallowRef, watch, type ComputedRef, type Ref, type Shal
 import { Doc as YDoc, encodeStateAsUpdate, encodeStateVector } from 'yjs'
 import type { CollaborationSession, CollaborationStatus, NodeId, VaulterClient } from '@vaulter/vue'
 import type { CollaborationDraft } from './draft'
+import type { DraftStore } from './draft-store'
 import {
   createEnvelopeQueue,
   DEFAULT_MAX_QUEUED_BYTES,
@@ -42,6 +43,8 @@ export interface DraftPersistenceOptions {
   /** Stable authenticated host identities. Use an actor id qualified by its type. */
   tenant: string | null
   actor: string
+  /** Optional authority / origin discriminator for DraftStore branch keys. */
+  authority?: string
 }
 
 export interface CollaborationOverlayEvent {
@@ -143,6 +146,8 @@ export interface UseCollaborationOptions extends CollaborationOptions {
   envelope?: EnvelopeSettings
   /** Opt into keeping pending edits and retired drafts in the browser's IndexedDB. */
   draftPersistence?: DraftPersistenceOptions
+  /** Optional custom durable DraftStore implementation (defaults to IndexedDB when opted in). */
+  draftStore?: DraftStore
 }
 
 export interface UseCollaborationReturn {
@@ -232,6 +237,9 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   const storedDrafts = options.draftPersistence && hasIndexedDb
     ? indexedDrafts(options.draftPersistence, nodeId)
     : undefined
+  const activeBranchId = uuidV4()
+  const localSaved = ref(false)
+  let durableThrough = 0
   const session = shallowRef<CollaborationSession | null>(null)
   const handle = shallowRef<CollaborationTransportHandle | null>(null)
   const awareness = computed(() => handle.value?.provider.awareness ?? null)
@@ -284,6 +292,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       lastCheckpointedAt,
       lastCheckpointedRevisionId,
       lastReceipt: queue?.lastReceipt ?? null,
+      localSaved: localSaved.value,
+      durableThrough: Math.max(durableThrough, queue?.durableThrough ?? 0),
     })
   })
 
@@ -375,6 +385,9 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       updatedAt: capturedAt,
       capturedAt,
       pendingCount: updates.pendingCount,
+      localStep: updates.localClock,
+      durableThrough: Math.max(durableThrough, updates.durableThrough),
+      branchId: activeBranchId,
       ...(stateBase64 !== undefined ? { stateBase64 } : {}),
     })
   }
@@ -386,7 +399,12 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     if (!queue?.pendingCount) return
     const pending = captureDraft(queue)
     snapshotPending = true
-    persistDraft(store => store.save(pending, false))
+    persistDraft(async (store) => {
+      await store.save(pending, false)
+      localSaved.value = true
+      durableThrough = Math.max(durableThrough, pending.localStep ?? 0)
+      evidenceTick.value += 1
+    })
   }
 
   function queueChanged(): void {

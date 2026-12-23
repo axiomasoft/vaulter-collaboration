@@ -362,4 +362,38 @@ describe('envelope queue', () => {
 
     expect(toBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'))
   })
+
+  it('holds durableThrough below an uncommitted step even when a later step is acknowledged', () => {
+    const { doc, transport, queue } = setup()
+    for (let i = 1; i <= 8; i += 1) {
+      doc.edit([i])
+    }
+    for (let step = 1; step <= 6; step += 1) {
+      queue.markStepDurable(step)
+    }
+    expect(queue.durableThrough).toBe(6)
+
+    // Step 8 is ACKed while step 7 is still not durably committed.
+    const step8 = transport.messages()[7]
+    queue.receive(ack(step8.id as string))
+    expect(queue.durableThrough).toBe(6)
+
+    // Once step 7 is durably committed and step 8 is marked durable, durableThrough advances to 8.
+    queue.markStepDurable(7)
+    queue.markStepDurable(8)
+    expect(queue.durableThrough).toBe(8)
+  })
+
+  it('accepts 1000 queued updates and refuses the 1001st with overflow', () => {
+    const { doc, queue } = setup()
+    for (let i = 0; i < 1000; i += 1) {
+      doc.edit([i & 0xff])
+    }
+    expect(queue.pendingCount).toBe(1000)
+    expect(queue.failure).toBeNull()
+
+    doc.edit([42])
+    expect(queue.pendingCount).toBe(1000)
+    expect(queue.failure).toEqual({ reason: 'overflow', limit: 'updates' })
+  })
 })

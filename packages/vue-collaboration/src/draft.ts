@@ -17,6 +17,9 @@ export interface CollaborationDraft extends CollaborationDraftSnapshot {
   readonly stateBase64?: string
   readonly capturedAt?: string
   readonly pendingCount?: number
+  readonly localStep?: number
+  readonly durableThrough?: number
+  readonly branchId?: string
 }
 
 export interface CollaborationDraftPreview {

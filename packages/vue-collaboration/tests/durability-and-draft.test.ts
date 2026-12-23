@@ -3,7 +3,9 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { watch } from 'vue'
 import { Doc as YDoc, XmlElement, XmlFragment, XmlText, encodeStateAsUpdate } from 'yjs'
 import {
+  computeDurableThrough,
   createCollaborationAdapter,
+  createIndexedDbDraftStore,
   deriveDurabilityEvidence,
   extractDraftText,
   inspectDraft,
@@ -343,5 +345,61 @@ describe('retired draft recovery, IndexedDB resilience, and revocation cleanup',
     expect(handle.draftPersistenceMode.value).toBe('memory')
     await handle.discardDraft()
     handle.end()
+  })
+
+  it('keeps two tab branches isolated and verifies generation, id and digest in DraftStore', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory())
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange)
+
+    const store = createIndexedDbDraftStore('co02-draft-store-test')
+    const scope = { authority: 'https://app.example', workspace: 't1', actor: 'user:1', resource: 'doc-42' }
+    const branchA = { ...scope, generation: 2, branchId: 'tab-a' }
+    const branchB = { ...scope, generation: 2, branchId: 'tab-b' }
+    const digestA = 'a'.repeat(64)
+    const digestB = 'b'.repeat(64)
+
+    const r1 = await store.appendPending(branchA, {
+      seq: 1,
+      id: '11111111-1111-4111-8111-111111111111',
+      generation: 2,
+      digest: digestA,
+      raw: JSON.stringify({ t: 'u', v: 2, g: 2, id: '11111111-1111-4111-8111-111111111111', h: digestA, b: 'AQ==' }),
+      bytes: 1,
+    })
+    expect(r1).toMatchObject({ durableThrough: 1, pendingCount: 1, pendingBytes: 1 })
+
+    await store.appendPending(branchB, {
+      seq: 1,
+      id: '22222222-2222-4222-8222-222222222222',
+      generation: 2,
+      digest: digestB,
+      raw: JSON.stringify({ t: 'u', v: 2, g: 2, id: '22222222-2222-4222-8222-222222222222', h: digestB, b: 'Ag==' }),
+      bytes: 1,
+    })
+
+    // Wrong generation and wrong digest must NOT remove branchA's pending record.
+    expect(await store.markAcknowledged(branchA, {
+      id: '11111111-1111-4111-8111-111111111111',
+      generation: 1,
+      digest: digestA,
+    })).toMatchObject({ pendingCount: 1 })
+    expect(await store.markAcknowledged(branchA, {
+      id: '11111111-1111-4111-8111-111111111111',
+      generation: 2,
+      digest: 'c'.repeat(64),
+    })).toMatchObject({ pendingCount: 1 })
+
+    // Exact match removes only branchA; branchB remains intact.
+    expect(await store.markAcknowledged(branchA, {
+      id: '11111111-1111-4111-8111-111111111111',
+      generation: 2,
+      digest: digestA,
+    })).toMatchObject({ pendingCount: 0, pendingBytes: 0 })
+
+    const remaining = await store.loadBranches(scope)
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0].branchId).toBe('tab-b')
+    expect(computeDurableThrough(new Set([1, 2, 3, 4, 5, 6, 8]), 8)).toBe(6)
+    expect(computeDurableThrough(new Set([1, 2, 3, 4, 5, 6, 7, 8]), 8)).toBe(8)
   })
 })
