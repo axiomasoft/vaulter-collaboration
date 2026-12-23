@@ -23,6 +23,7 @@ final class CollaborationRouteLabels implements RouteLabelSource
             'vaulter.v1.collaboration.hub.ownership.renew' => 'collab_ownership_renew',
             'vaulter.v1.collaboration.hub.commands.next' => 'collab_commands_next',
             'vaulter.v1.collaboration.hub.commands.settle' => 'collab_commands_settle',
+            'vaulter.v1.collaboration.hub.branches.recover' => 'collab_branches_recover',
         ];
     }
 
@@ -38,6 +39,7 @@ final class CollaborationRouteLabels implements RouteLabelSource
             ['methods' => ['POST'], 'pattern' => 'v1/collaboration/hub/ownership/renew', 'operation' => 'collab_ownership_renew'],
             ['methods' => ['POST'], 'pattern' => 'v1/collaboration/hub/commands/next', 'operation' => 'collab_commands_next'],
             ['methods' => ['POST'], 'pattern' => 'v1/collaboration/hub/commands/settle', 'operation' => 'collab_commands_settle'],
+            ['methods' => ['POST'], 'pattern' => 'v1/collaboration/hub/branches/recover', 'operation' => 'collab_branches_recover'],
         ];
     }
 
@@ -54,6 +56,7 @@ final class CollaborationRouteLabels implements RouteLabelSource
             'vaulter.v1.collaboration.hub.ownership.renew' => 'collab.ownership.renew',
             'vaulter.v1.collaboration.hub.commands.next' => 'collab.commands.next',
             'vaulter.v1.collaboration.hub.commands.settle' => 'collab.commands.settle',
+            'vaulter.v1.collaboration.hub.branches.recover' => 'collab.branches.recover',
         ];
     }
 }

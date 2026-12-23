@@ -33,6 +33,7 @@ final class CollaborationOperationPolicies implements OperationPolicySource
                 'collaboration.hub.ownership.renew',
                 'collaboration.hub.commands.next',
                 'collaboration.hub.commands.settle',
+                'collaboration.hub.branches.recover',
             ]),
         ];
     }

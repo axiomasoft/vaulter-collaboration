@@ -141,6 +141,7 @@ it('mounts the session and the hub routes behind the module middleware once it i
             'vaulter.v1.collaboration.hub.ownership.renew',
             'vaulter.v1.collaboration.hub.commands.next',
             'vaulter.v1.collaboration.hub.commands.settle',
+            'vaulter.v1.collaboration.hub.branches.recover',
         ])
         ->and($kernel->extensions()->handler(CollaborationProtocolDriver::class, 'yjs'))->toBeInstanceOf(HocuspocusCollaborationDriver::class)
         ->and($app['config']->has('vaulter-collaboration.hub.url'))->toBeTrue()
