@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Collaboration;
 
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Documents\Configuration\DocumentsOptions;
@@ -33,12 +34,16 @@ final readonly class HocuspocusCollaborationDriver implements CollaborationProto
         return in_array($stateFormat, ['yjs-update-v1', 'yjs-update-v2'], true) && match ($documentType) {
             'vaulter/rich-text' => $schemaVersion === 1 || ($schemaVersion === 2 && $this->documents->tiptap->blockIds),
             'vaulter/markdown' => $schemaVersion === 1,
-            default => false,
+            default => $this->config->supportsHostYjsDocument($documentType, $stateFormat, $schemaVersion),
         };
     }
 
     public function issueSession(CollaborationGrant $grant): CollaborationSession
     {
+        if (!$this->supportsState($grant->documentType, $grant->stateFormat, $grant->schemaVersion, false, $grant->mode)) {
+            throw new InvalidArgumentException('Unsupported Yjs document binding.');
+        }
+
         $minted = $this->tokens->mint(principal: $grant->principal, documentId: $grant->nodeId,
             driveId: $grant->driveId, tenant: $grant->tenant, generation: $grant->generation,
             schemaVersion: $grant->schemaVersion, writable: $grant->mode === CollaborationMode::Write, protocol: $grant->protocol, stateFormat: $grant->stateFormat, notAfter: $grant->notAfter,

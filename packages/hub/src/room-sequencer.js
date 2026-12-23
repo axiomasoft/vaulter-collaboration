@@ -5,6 +5,7 @@ import { TiptapTransformer } from '@hocuspocus/transformer'
 import { getSchema } from '@tiptap/core'
 import { updateYFragment } from 'y-prosemirror'
 import * as Y from 'yjs'
+import { projectHost } from './document-projections.js'
 import { applyCheckpoint, COMMITTED_ORIGIN, LOAD_ORIGIN, sha256Hex } from './persistence.js'
 import { validReviewUpdate } from './review-validation.js'
 import { checkReviewMarks, extensionsFor, FIELD, isRecord, isReviewMark, lostAttributes, REVIEW_STRUCTURE, REVIEW_SUGGESTION } from './schema.js'
@@ -144,6 +145,7 @@ function exactReplacement(block, effect, textEvidence) {
 }
 
 export async function verifyCurrentRange(log, range) {
+  if (log.type !== undefined && log.type !== 'vaulter/rich-text' && log.type !== 'vaulter/markdown') throw refusal('unknown_type')
   const room = new Y.Doc({ gc: false })
   const sequence = createRoomSequencer({ room, generation: log.generation, load: async () => log })
   const absolute = (encoded) => Y.createAbsolutePositionFromRelativePosition(
@@ -366,6 +368,7 @@ export function createRoomSequencer({
   room,
   generation,
   type = 'vaulter/rich-text',
+  projection = () => null,
   load,
   append,
   onBypass = () => {},
@@ -391,7 +394,6 @@ export function createRoomSequencer({
   }
   // Hocuspocus 4.9.0 may broadcast synchronously from its own update listener at the byte cap.
   // Close any connections before that listener can see bytes from an unrecognized transaction.
-  room.getXmlFragment(FIELD)
   room.on('beforeTransaction', guard)
 
   function assertOpen() {
@@ -441,6 +443,11 @@ export function createRoomSequencer({
     if (!Number.isSafeInteger(log.head_seq) || !Number.isSafeInteger(log.checkpoint_seq) ||
         log.head_seq < Math.max(appliedSeq, minimum) || log.checkpoint_seq < 0 ||
         log.checkpoint_seq > log.head_seq || !Array.isArray(log.tail)) throw refusal('log_gap')
+    const host = projection()
+    if (host && (log.state_format !== host.stateFormat ||
+        (log.type !== undefined && log.type !== host.documentType) ||
+        (log.schema_version !== undefined && log.schema_version !== host.schemaVersion))) throw refusal('unknown_type')
+    if (!host && appliedSeq < 0) room.transact(() => room.getXmlFragment(FIELD), LOAD_ORIGIN)
     if (log.head_seq === appliedSeq) return appliedSeq
 
     const checkpointNeeded = appliedSeq < log.checkpoint_seq
@@ -463,6 +470,7 @@ export function createRoomSequencer({
         cursor = record.seq
       }
       if (cursor !== log.head_seq) throw refusal('log_gap')
+      if (host && (checkpoint !== null || cursor > 0)) projectHost(host, copy)
     } finally {
       copy.destroy()
     }
@@ -510,7 +518,9 @@ export function createRoomSequencer({
           try {
             Y.applyUpdate(copy, bytes, LOAD_ORIGIN)
             complete(copy)
-            if (!validReviewUpdate(room, copy, subject, resolveType())) throw refusal('invalid_update')
+            const host = projection()
+            if (host) projectHost(host, copy)
+            else if (!validReviewUpdate(room, copy, subject, resolveType())) throw refusal('invalid_update')
             return { base: appliedSeq, overlaps, copy }
           } catch (error) {
             copy.destroy()
@@ -519,7 +529,7 @@ export function createRoomSequencer({
         })
         let tooLarge = false
         try {
-          if (copy !== null && Number.isFinite(maxBytes) && (decoded.structs.length > 0 || decoded.ds.clients.size === 0)) {
+          if (copy !== null && Number.isFinite(maxBytes) && (projection() || decoded.structs.length > 0 || decoded.ds.clients.size === 0)) {
             await setImmediate()
             tooLarge = Y.encodeStateAsUpdateV2(copy).length > maxBytes
           }
@@ -576,6 +586,8 @@ export function createRoomSequencer({
           if (typeof result?.then === 'function') throw refusal('async_server_write')
         })
         complete(copy)
+        const host = projection()
+        if (host) projectHost(host, copy)
         const after = Y.encodeStateAsUpdateV2(copy)
         return await enqueue(async () => {
           if (base !== appliedSeq) {
@@ -606,6 +618,7 @@ export function createRoomSequencer({
         let prepared
         const importing = command.intent?.operation === IMPORT
         try {
+          if (projection()) throw refusal('precondition_failed')
           if (importing && (command.intent.base_generation !== generation || command.intent.base_position !== base)) {
             throw refusal('precondition_failed')
           }

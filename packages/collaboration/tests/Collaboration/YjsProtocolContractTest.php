@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 use Firebase\JWT\JWT;
 use Illuminate\Support\Carbon;
+use Packman\Config\Exceptions\InvalidConfiguration;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\AssertionFailedError;
 use Vaulter\Collaboration\CollaborationCallResolver;
+use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\HocuspocusCollaborationDriver;
 use Vaulter\Collaboration\Revocation\PermissionVersions;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
@@ -134,3 +136,41 @@ it('requires a nonempty yjs checkpoint and preserves pending updates on rejectio
     expect(DocumentTestHelpers::storedAttributes(Hub::aggregate($node)))->toBe($before)
         ->and(Compaction::seqs($node))->toBe([1]);
 })->with(['null checkpoint' => null, 'empty checkpoint' => '']);
+
+it('requires a strict host binding before a Yjs grant can be issued', function (): void {
+    $host = ['fixture/items' => ['schema_versions' => [1, 3], 'state_formats' => ['yjs-update-v2']]];
+    $grant = new CollaborationGrant(...array_replace(get_object_vars($this->write), [
+        'documentType' => 'fixture/items', 'stateFormat' => 'yjs-update-v2',
+    ]));
+    $driver = app(HocuspocusCollaborationDriver::class);
+    expect($driver->supportsState('fixture/items', 'yjs-update-v2', 1, false, $grant->mode))->toBeFalse();
+    config(['vaulter-collaboration.strict_profile' => true, 'vaulter-collaboration.host_yjs_documents' => $host]);
+    $driver = app(HocuspocusCollaborationDriver::class);
+    expect($driver->supportsState('fixture/items', 'yjs-update-v2', 1, false, $grant->mode))->toBeTrue()
+        ->and($driver->supportsState('fixture/items', 'yjs-update-v2', 3, true, CollaborationMode::Read))->toBeTrue()
+        ->and($driver->supportsState('fixture/items', 'yjs-update-v2', 2, true, $grant->mode))->toBeFalse()
+        ->and($driver->supportsState('fixture/items', 'yjs-update-v1', 1, true, $grant->mode))->toBeFalse()
+        ->and($driver->supportsState('fixture/other', 'yjs-update-v2', 1, true, $grant->mode))->toBeFalse()
+        ->and(verifiedYjsClaims($driver->issueSession($grant)->token)['state_format'])->toBe('yjs-update-v2');
+    expect(CollaborationOptions::fromArray(['host_yjs_documents' => $host])
+        ->supportsHostYjsDocument('fixture/items', 'yjs-update-v2', 1))->toBeFalse();
+    config(['vaulter-collaboration.host_yjs_documents' => []]);
+    expect(fn () => app(HocuspocusCollaborationDriver::class)->issueSession($grant))->toThrow(InvalidArgumentException::class);
+});
+
+it('rejects invalid host registrations at configuration time', function (mixed $entries): void {
+    expect(fn () => CollaborationOptions::fromArray(['host_yjs_documents' => $entries]))->toThrow(InvalidConfiguration::class);
+})->with(function (): Generator {
+    $valid = ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2']];
+    yield 'null' => [null];
+    foreach (['bad', 'x/y/z', 'X/y', 'vaulter/rich-text', 'vaulter/custom'] as $type) {
+        yield $type => [[$type => $valid]];
+    }
+    foreach ([[], [0], [-1], ['1'], [1, 1], [1 => 2]] as $versions) {
+        yield [['fixture/items' => ['schema_versions' => $versions] + $valid]];
+    }
+    foreach ([[], ['yjs-update-v1'], ['foreign'], ['yjs-update-v2', 'yjs-update-v2']] as $formats) {
+        yield [['fixture/items' => ['state_formats' => $formats] + $valid]];
+    }
+    yield 'callback' => [['fixture/items' => ['handler' => 'unsafe'] + $valid]];
+});

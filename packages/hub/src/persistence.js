@@ -10,6 +10,7 @@ import { createLimits, envelopeIdOf, isWriteMessage, LIMIT, readMessageHeader, r
 import { retryPolicy } from './retry.js'
 import { closeConnection, DOCUMENT_GONE, EDIT_REVOKED, EPOCH_CHANGED, FORBIDDEN, HANDOFF, TOKEN_EXPIRED, TOO_MANY_ROOMS } from './rooms.js'
 import { checkReviewMarks, extensionsFor, FIELD, lostAttributes } from './schema.js'
+import { registryFor, seedHost } from './document-projections.js'
 import { createStrictRooms } from './strict-rooms.js'
 import { activeTraceparent, initHubTracing, normalizeTraceparent, withoutTraceContext, withTraceparent } from './backend.js'
 
@@ -206,10 +207,12 @@ export function replayOrderedLog(document, checkpoint, state_format, tail, origi
  * and from every checkpoint. So a document whose JSON the schema cannot carry whole is refused with
  * the names of what would be lost, never seeded in a cut form.
  */
-export function buildSeed(loaded, clientId = null) {
+export function buildSeed(loaded, clientId = null, documentProjections) {
   if (clientId !== null && (!Number.isInteger(clientId) || clientId < 1 || clientId >= 0x80000000)) {
     throw new RangeError('Invalid server client ID for collaboration seed')
   }
+  const host = registryFor(documentProjections).resolve(loaded)
+  if (host) return seedHost(host, loaded.content, clientId)
   const original = loaded.content
   const schema = getSchema(extensionsFor(loaded.type, original))
   const seed = new Y.Doc()
@@ -422,6 +425,7 @@ export function isWriter(context) {
  * none is given.
  */
 export function createPersistence({
+  documentProjections,
   backend = backendModule,
   backendOptions = {},
   conf = defaultConfig,
@@ -435,6 +439,7 @@ export function createPersistence({
   limits = null,
   heapUsed = () => process.memoryUsage().heapUsed,
 } = {}) {
+  const standardTypes = registryFor()
   const mode = conf.mode === 'durable' ? 'durable' : 'buffered'
   const policy = retryPolicy(conf)
   const limit = limits ?? createLimits(conf, { clock })
@@ -465,6 +470,7 @@ export function createPersistence({
       : backend?.settleCommand,
   }
   const strictRooms = createStrictRooms({
+    documentProjections,
     backend: strictBackend,
     backendOptions,
     conf,
@@ -1049,6 +1055,8 @@ export function createPersistence({
     let current = loaded
 
     for (let attempt = 1; ; attempt++) {
+      // Standard rooms cannot bypass host validation by supplying a pre-existing log.
+      if (current.type !== undefined) standardTypes.resolve(current)
       if (replayLog(document, current)) {
         return current
       }
@@ -1255,7 +1263,7 @@ export function createPersistence({
         } else if (failure?.status === 401 || failure?.status === 403) {
           closeConnection(connection, failure.status === 401 ? TOKEN_EXPIRED : EDIT_REVOKED)
         } else {
-          const terminal = ['client_id_conflict', 'invalid_update', NACK.DOCUMENT_TOO_LARGE, NACK.UPDATE_TOO_LARGE, NACK.UPDATE_MISMATCH]
+          const terminal = ['client_id_conflict', 'invalid_update', 'projection_mismatch', 'unknown_type', NACK.DOCUMENT_TOO_LARGE, NACK.UPDATE_TOO_LARGE, NACK.UPDATE_MISMATCH]
           reply(code, !terminal.includes(code))
         }
       }
@@ -1468,6 +1476,10 @@ export function createPersistence({
     }
 
     if (context?.profile === 'strict' && isWriter(context)) {
+      if (rooms.get(room)?.strict?.writesSuspended()) {
+        closeConnection(connection, FORBIDDEN)
+        return
+      }
       const result = await backend.authenticate({ token: context.token, room, strictCapable, bindSession: context.clientSession }, backendOptions)
       const boundId = result.boundClientId
       if (!result.allowed || !Number.isInteger(boundId) || boundId < 0x80000000 || boundId > 0xffffffff) {
@@ -1703,6 +1715,7 @@ export function createPersistence({
     },
     strictCapable,
     stopStrict: strictRooms.stop,
+    suspendHostWrites: strictRooms.suspendWrites,
     strictControl(message) {
       if (message.type === 'wakeup') return strictRooms.wake(normalizeTraceparent(message.traceparent ?? message.tp))
       const room = rooms.get(message.room)

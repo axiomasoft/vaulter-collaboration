@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import * as Y from 'yjs'
 import { activeTraceparent, normalizeTraceparent, withoutTraceContext, withTraceparent } from './backend.js'
+import { registryFor } from './document-projections.js'
 import { buildSeed, sha256Hex } from './persistence.js'
 import { createRoomSequencer, refusal } from './room-sequencer.js'
 
@@ -35,6 +36,7 @@ function scopeOf(target, defaultAuthorityId) {
 
 /** Owns leases and replays the journal for live rooms and background work. */
 export function createStrictRooms({
+  documentProjections,
   backend,
   backendOptions,
   conf,
@@ -49,6 +51,9 @@ export function createStrictRooms({
   const federated = conf?.federatedHub === true
   const keyFor = (target) => roomKey(scopeOf(target, defaultAuthorityId))
   const hasFederatedScope = (scope) => nonempty(scope.authorityId) && nonempty(scope.tenantId) && nonempty(scope.driveId) && nonempty(scope.documentId) && Number.isSafeInteger(scope.generation)
+  const projections = registryFor(documentProjections)
+  // The host must also close grants across replicas when the deployed codecs disagree.
+  const suspended = new Set()
   const live = new Map()
   const activeSequencers = new Set()
   const opening = new Set()
@@ -58,7 +63,7 @@ export function createStrictRooms({
   let stopping = null
   let running = false
 
-  async function session({ authorityId = defaultAuthorityId, tenantId = null, driveId = null, documentId, generation, doc, onFailure = () => {}, traceparent = null, startedAtNs = null }) {
+  async function session({ authorityId = defaultAuthorityId, tenantId = null, driveId = null, documentId, generation, doc, expected = null, onFailure = () => {}, traceparent = null, startedAtNs = null }) {
     // Release can finish after a replacement starts opening on this same worker.
     // A session-specific owner forces a new fence even after a release timeout.
     const owner = crypto.randomUUID()
@@ -66,6 +71,7 @@ export function createStrictRooms({
     let credentials = null
     let type = 'vaulter/rich-text'
     let initial = null
+    let projection = null
     const sessionTraceparent = normalizeTraceparent(traceparent)
     let nextRenewal = performance.now() + RENEW_MS
     let closed = false
@@ -84,6 +90,7 @@ export function createStrictRooms({
       room: doc,
       generation,
       type: () => type,
+      projection: () => projection,
       maxBytes: conf.maxDocumentBytes,
       onBypass: () => onFailure(refusal('journal_bypass')),
       onCatchUp,
@@ -94,15 +101,20 @@ export function createStrictRooms({
           const acquired = await backend.acquireOwnership({ ...address, include_log: true }, backendOptions)
           if (!Number.isSafeInteger(acquired.owner_fence) || acquired.owner_fence < 1 || !acquired.log) throw refusal('invalid_lease')
           credentials = { ...address, owner_fence: acquired.owner_fence }
+          if (expected?.type !== undefined && (expected.type !== acquired.log.type ||
+              projections.resolve(expected) !== projections.resolve(acquired.log))) throw refusal('unknown_type')
+          projection = projections.resolve(acquired.log)
           type = acquired.log.type
           initial = acquired.log
           nextRenewal = performance.now() + RENEW_MS
           return acquired.log
         }
         const lease = await backend.acquireOwnership({ ...credentials, include_log: true, after_seq: afterSeq }, backendOptions)
+        if (lease.log.type !== type || projections.resolve(lease.log) !== projection) throw refusal('unknown_type')
         return lease.log
       },
       append: async (update) => {
+        if (suspended.has(type)) throw refusal('projection_mismatch')
         const result = await backend.append({ ...update, generation, ownerId: owner, fence: credentials.owner_fence }, backendOptions)
         if (!result.ok) throw Object.assign(refusal(result.code ?? 'append_failed'), { status: result.status, replay: result.replay })
         if (result.ack.generation !== generation || result.ack.sha256 !== update.sha256) throw refusal('invalid_receipt')
@@ -128,7 +140,9 @@ export function createStrictRooms({
       const clientId = reserved.server_client_id
       if (!Number.isInteger(clientId) || clientId < 1 || clientId >= 0x80000000) throw refusal('invalid_lease')
       if (initial.checkpoint === null && seq.appliedSeq === 0) {
-        const seed = Buffer.from(buildSeed(initial, clientId))
+        if (suspended.has(type)) throw refusal('projection_mismatch')
+        const seed = Buffer.from(buildSeed(initial, clientId, projections))
+        if (seed.length > conf.maxDocumentBytes) throw refusal('document_too_large')
         const seedOptions = { ...backendOptions, traceparent: sessionTraceparent }
         onCasAttempt()
         const receipt = await backend.settleCommand({
@@ -140,6 +154,7 @@ export function createStrictRooms({
       }
       return {
         authorityId, tenantId, driveId, documentId, generation, owner, fence: credentials.owner_fence, seq, onFailure, close,
+        writesSuspended: () => suspended.has(type),
         pause() {
           if (background > 0 || seq.busy) return false
           paused = true
@@ -177,14 +192,20 @@ export function createStrictRooms({
           return seq.submitUpdate({ ...update, subject: principal?.id })
         },
         recoverBranch({ baseSeq, envelopes }) {
-          return seq.recoverBranch(envelopes, baseSeq, (payload) => backend.recoverBranch({
-            ...credentials,
-            base_seq: payload.baseSeq,
-            envelopes: payload.envelopes,
-          }, backendOptions))
+          return seq.recoverBranch(envelopes, baseSeq, (payload) => {
+            if (suspended.has(type)) throw refusal('projection_mismatch')
+            // A raw branch batch has no host projection validation before persistence.
+            if (projection) throw refusal('precondition_failed')
+            return backend.recoverBranch({
+              ...credentials,
+              base_seq: payload.baseSeq,
+              envelopes: payload.envelopes,
+            }, backendOptions)
+          })
         },
         serverWrite(change, request) {
           return seq.serverUpdate(change, clientId, async (update) => {
+            if (suspended.has(type)) throw refusal('projection_mismatch')
             const result = await backend.append({
               ...request, ...update, generation, origin: 'server', ownerId: owner, fence: credentials.owner_fence,
             }, backendOptions)
@@ -222,6 +243,7 @@ export function createStrictRooms({
             driveId: scope.driveId,
             documentId: scope.documentId,
             generation: scope.generation,
+            expected: loaded,
             doc,
             onFailure,
             traceparent,
@@ -248,7 +270,7 @@ export function createStrictRooms({
   function fault(entry, failure) {
     // An old poll may finish after a replacement has opened under the same key.
     if (live.get(keyFor(entry)) !== entry) return
-    if (['stale_owner', 'owner_busy', 'collaboration_epoch_mismatch', 'strict_profile_required', 'log_gap', 'journal_hash_mismatch', 'missing_dependencies'].includes(failure?.code)) {
+    if (['stale_owner', 'owner_busy', 'collaboration_epoch_mismatch', 'strict_profile_required', 'log_gap', 'journal_hash_mismatch', 'missing_dependencies', 'unknown_type', 'invalid_update'].includes(failure?.code)) {
       entry.onFailure(failure)
     } else {
       log.warn?.('Vaulter collaboration: strict journal polling failed', failure?.code ?? failure?.name)
@@ -323,6 +345,9 @@ export function createStrictRooms({
 
   return {
     open, close, wake,
+    suspendWrites(type) {
+      if (projections.hasType(type)) suspended.add(type)
+    },
     lifecycle() {
       return {
         live: live.size, opening: opening.size, cold: cold.size,

@@ -248,3 +248,49 @@ test('strict compaction verifies each ordered record and refuses a late corrupt 
   const invalid = { ...record(6, update), sha256: '0'.repeat(64) }
   assert.throws(() => compactLease({ ...input, head_seq: 6, tail: [invalid, good] }), refusedWith(REFUSAL.INVALID_UPDATE, /journal hash/))
 })
+
+test('legacy rich text and markdown load V1 or V2 checkpoints followed by the same V1 tail', () => {
+  const base = stateOf(paragraphs('Stored'))
+  const update = clientEdit(base, 1, 'Edited')
+  for (const type of [TYPE, 'vaulter/markdown']) {
+    for (const v2 of [false, true]) {
+      const checkpoint = b64(v2 ? Y.convertUpdateFormatV1ToV2(base) : base)
+      const result = compactLease(lease({
+        type, checkpoint, head_seq: 5, state_format: v2 ? 'yjs-update-v2' : 'yjs-update-v1',
+        profile: 'strict', tail: [{ ...record(5, update), sha256: sha256Hex(update) }],
+      }))
+      assert.deepEqual(blockTexts(result.content), ['Stored', 'Edited'])
+      assert.equal(result.stateFormat, 'yjs-update-v2')
+    }
+  }
+})
+
+test('strict host compaction reopens a V2 checkpoint, applies a V1 deletion and refuses unknown or lossy bindings', () => {
+  const projection = {
+    documentType: 'fixture/items', schemaVersion: 1, stateFormat: 'yjs-update-v2',
+    seed(doc, snapshot) { doc.getMap('items').set('a', snapshot.items.a) },
+    project(doc, ctx) { return { items: Object.fromEntries(ctx.readMapRoot('items', ['items'])) } },
+  }
+  const input = lease({
+    type: projection.documentType, profile: 'strict', state_format: projection.stateFormat,
+    checkpoint_seq: 0, head_seq: 1, content: { items: { a: 10 } },
+  })
+  const seed = buildSeed(input, 2, [projection])
+  input.tail = [{ ...record(1, seed), sha256: sha256Hex(seed) }]
+  const first = compactLease(input, [projection])
+  assert.deepEqual(first.content, input.content)
+  const client = new Y.Doc()
+  Y.applyUpdateV2(client, Buffer.from(first.state, 'base64'))
+  const vector = Y.encodeStateVector(client)
+  client.getMap('items').delete('a')
+  const deletion = Y.encodeStateAsUpdate(client, vector)
+  client.destroy()
+  const next = {
+    ...input, checkpoint_seq: 1, head_seq: 2, checkpoint: first.state,
+    tail: [{ ...record(2, deletion), sha256: sha256Hex(deletion) }],
+  }
+  assert.deepEqual(compactLease(next, [projection]).content, { items: {} })
+  assert.throws(() => compactLease(next), refusedWith(REFUSAL.UNKNOWN_TYPE))
+  assert.throws(() => compactLease({ ...next, schema_version: 2 }, [projection]), refusedWith(REFUSAL.UNKNOWN_TYPE))
+  assert.throws(() => compactLease(next, [{ ...projection, project() { throw new Error() } }]), refusedWith(REFUSAL.PROJECTION_LOSS))
+})

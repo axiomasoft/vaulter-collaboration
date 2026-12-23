@@ -134,3 +134,57 @@ from a committed lockfile; the image is built and tested by `.github/workflows/c
 - Failure scenarios: `bash scripts/collab-stand.sh` (Docker: PostgreSQL, Redis, two hubs) runs `test/stand/*.stand.js` —
   kill after retry (every acknowledged update is restored), two hubs saving at once, `SIGTERM` drain. Not part of the fast
   test set.
+
+## Strict host document types
+
+The stock bin has an empty host registry. For a custom document type, ship a trusted ESM launcher
+in the Hub image. Use the same image and registration for both `serve` and `compact --pending`.
+The private package exports the launcher API and the TypeScript declarations from its root and `./cli`.
+
+```js
+import { main } from '@vaulter/collaboration-hub/cli'
+import { itemsProjection } from './items.js'
+
+const code = await main(process.argv.slice(2), { documentProjections: [itemsProjection] })
+if (code !== null) process.exitCode = code
+```
+
+`boot`, `buildServer` and `createHooks` also accept `HubProjectionOptions`. Register each
+`HostDocumentProjection` by `documentType` (vendor/name), positive integer `schemaVersion` and
+`stateFormat: 'yjs-update-v2'`. The backend log or lease selects the exact triple.
+Duplicate bindings and the reserved `vaulter/` namespace fail startup. Never load handlers from a
+client payload. Keep both callbacks synchronous, deterministic and free of I/O.
+
+- `seed(doc, snapshot)` fills a temporary document with its reserved client ID. Its projected JSON
+  must match the normalized snapshot exactly, including empty collections.
+- `project(doc, context)` reads without modifying the document and returns a validated JSON object.
+  The top level must be nonempty and use named fields. The PHP checkpoint controller
+  rejects an empty object and filters out integer keys. Wrap empty maps and numeric IDs
+  in a named field such as `{ items: {} }`. Reject invalid keys, values and sizes in the
+  host codec and projection. An async callback fails registration. A promise returned
+  by a synchronous callback fails the operation before persistence.
+  For map schemas call `context.readMapRoot(name, allowedRoots)`
+  for every root. It returns a detached map of entries and rejects foreign roots and sequence
+  structures, including deleted items. Validate the keys and nested values in the host projection.
+- Live updates, seed and journal records use V1. Only the host checkpoint uses V2. A candidate is
+  projected on a copy before append. Overlapping clocks require the existing receipt. A failed
+  publication keeps the log available for recovery.
+
+Register the matching Documents codec and the same versions in PHP
+[`host_yjs_documents`](../collaboration/docs/reference/php-api.md#host-yjs-documents) with the strict
+profile enabled. Check the codec and deployment digests before opening write grants. A permanent
+checkpoint refusal suspends writes for the affected host type on that Hub. The host must close grants
+across replicas until compatibility is verified. For rollback, close new grants first, drain the log
+with the last compatible image, verify the checkpoint, then retire the registration.
+Keep the PHP allowlist on the checkpoint receiver throughout the drain. The receiver
+still needs read support for the leased binding. Retain the Documents codec for REST reads.
+
+Run `node --test test/e2e/host-projection.e2e.js` on an isolated strict Testbench backend with PostgreSQL
+and Redis. The fixture host registers `fixture/items` v1 with an integer-valued `items` map and exposes
+`GET /e2e/items` with the grants and revision of `/e2e/setup`, seeded with `{"items":{"a":1}}`.
+The fixture-only `POST /e2e/items/close-grants` starts the managed drain and closes session
+issuance. After compaction, `POST /e2e/items/retire` removes the PHP registration.
+The test then starts the stock bin and reads back both the latest snapshot and the first revision.
+Set `VAULTER_E2E_BACKEND`, `VAULTER_COLLAB_WEBHOOK_SECRET`, `VAULTER_COLLAB_CONTROL_REDIS_URL` and
+two free port pairs via `VAULTER_E2E_HUB_PORT` and `VAULTER_E2E_HUB_B_PORT`. The test starts its own
+Hub processes and uses each next port for management.

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as Y from 'yjs'
 import { createStrictRooms, roomKey } from '../src/strict-rooms.js'
+import { createWorker } from '../src/worker.js'
 
 // The lease side of a strict room: a room opens through a busy owner until the lease frees up, never
 // keeps a lease it could not finish opening, tells the room only about failures that end its lease,
@@ -21,11 +22,12 @@ function journal() {
 const busy = () => Object.assign(new Error('owner_busy'), { code: 'owner_busy' })
 
 /** A strict-rooms worker over a fake backend; `acquire` decides each acquireOwnership answer. */
-function worker(t, { acquire, enabled = true, docs = [], release = null }) {
+function worker(t, { documentProjections, acquire, enabled = true, docs = [], release = null }) {
   const acquires = []
   const renewals = []
   const warnings = []
   const rooms = createStrictRooms({
+    documentProjections,
     enabled,
     conf: { maxDocumentBytes: 1 << 20 },
     log: { warn: (...args) => warnings.push(args) },
@@ -248,4 +250,79 @@ test('federated room keys isolate identical document_id and generation across te
   await rooms.close(entryA)
   assert.equal(rooms.lifecycle().live, 1)
   await entryB.poll()
+})
+
+test('a host binding is pinned to the leased log and checked before any prefix enters the room', async t => {
+  const projection = {
+    documentType: 'fixture/items', schemaVersion: 1, stateFormat: 'yjs-update-v2',
+    seed() {},
+    project(doc, ctx) { return { items: Object.fromEntries(ctx.readMapRoot('items', ['items'])) } },
+  }
+  const seed = new Y.Doc()
+  seed.getMap('items').set('a', 1)
+  const log = {
+    ...journal(), type: projection.documentType, schema_version: 1, profile: 'strict',
+    state_format: projection.stateFormat, checkpoint: Buffer.from(Y.encodeStateAsUpdateV2(seed)).toString('base64'),
+  }
+  const acquire = request => request.include_log ? { owner_fence: 9, log } : lease(request)
+  const missing = worker(t, { acquire })
+  await assert.rejects(missing.open(), { code: 'unknown_type' })
+  assert.equal(missing.renewals.length, 1)
+  const docs = []
+  const active = worker(t, { acquire, docs, documentProjections: [projection] })
+  const room = await active.open()
+  assert.equal(docs[0].getMap('items').get('a'), 1)
+  log.schema_version++
+  await assert.rejects(room.poll(), { code: 'unknown_type' })
+  log.schema_version--
+  seed.getMap('unexpected').set('a', 1)
+  log.checkpoint = Buffer.from(Y.encodeStateAsUpdateV2(seed)).toString('base64')
+  seed.destroy()
+  const invalid = worker(t, { acquire, docs, documentProjections: [projection] })
+  await assert.rejects(invalid.open(), { code: 'invalid_update' })
+  assert.equal(docs[1].share.size, 0)
+  assert.equal(invalid.renewals.length, 1)
+})
+
+test('a refused checkpoint closes that host type for further writes while replay remains available', async t => {
+  const projection = {
+    documentType: 'fixture/items', schemaVersion: 1, stateFormat: 'yjs-update-v2',
+    seed() {},
+    project(doc, ctx) { return { items: Object.fromEntries(ctx.readMapRoot('items', ['items'])) } },
+  }
+  const doc = new Y.Doc()
+  doc.getMap('items').set('a', 1)
+  const log = {
+    ...journal(), type: projection.documentType, schema_version: 1, profile: 'strict',
+    state_format: projection.stateFormat, checkpoint: Buffer.from(Y.encodeStateAsUpdateV2(doc)).toString('base64'),
+  }
+  doc.destroy()
+  const acquire = request => request.include_log ? { owner_fence: 9, log } : lease(request)
+  const { open, rooms } = worker(t, { acquire, documentProjections: [projection] })
+  const live = await open()
+  const entry = {
+    ...log, document: '2', protocol: 'yjs', lease_token: 'fixture', checkpoint_version: 2,
+    lease_expires_at: new Date(Date.now() - 5000).toISOString(),
+  }
+  let calls = 0
+  const compactor = createWorker({
+    documentProjections: [projection], log: {}, events: { projectionMismatch: rooms.suspendWrites },
+    backend: {
+      leaseCompaction: async () => ({ ok: true, entries: [entry] }),
+      publishCheckpoint: async () => { calls++; return { ok: false, status: 422 } },
+    },
+  })
+  assert.equal((await compactor.runOnce()).results[0].outcome, 'lease_expired')
+  assert.equal(calls, 0)
+  assert.equal(live.writesSuspended(), false)
+  entry.lease_expires_at = new Date(Date.now() + 60_000).toISOString()
+  assert.equal((await compactor.runOnce()).results[0].outcome, 'rejected')
+  assert.equal(calls, 1)
+  assert.equal(live.writesSuspended(), true)
+  await assert.rejects(live.recoverBranch({ baseSeq: live.seq.appliedSeq, envelopes: [{}] }), { code: 'projection_mismatch' })
+  await assert.rejects(live.serverWrite(copy => copy.getMap('items').set('a', 2), {}), { code: 'projection_mismatch' })
+  await rooms.close(live)
+  const reopened = await open()
+  assert.equal(reopened.seq.appliedSeq, 5)
+  assert.equal(reopened.writesSuspended(), true)
 })

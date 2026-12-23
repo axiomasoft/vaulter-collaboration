@@ -1,5 +1,6 @@
 import * as Y from 'yjs'
 import { TiptapTransformer } from '@hocuspocus/transformer'
+import { registryFor, projectHost } from './document-projections.js'
 import { replayOrderedLog } from './persistence.js'
 import { checkReviewMarks, extensionsFor, FIELD, lostAttributes } from './schema.js'
 
@@ -181,11 +182,19 @@ export function projectionOf(document, type) {
  * coveredFrom, coveredThrough, expectedCheckpointVersion, state (base64), content, bytes, updates }`.
  * Throws CompactionError when the lease cannot become a faithful checkpoint.
  */
-export function compactLease(entry) {
+export function compactLease(entry, documentProjections) {
   const document = mergeLog(entry)
 
   try {
-    const content = projectionOf(document, entry.type)
+    let content
+    try {
+      const projection = registryFor(documentProjections).resolve(entry)
+      content = projection ? projectHost(projection, document) : projectionOf(document, entry.type)
+    } catch (error) {
+      if (error instanceof CompactionError) throw error
+      const reason = error.code === 'unknown_type' ? REFUSAL.UNKNOWN_TYPE : REFUSAL.PROJECTION_LOSS
+      throw new CompactionError(reason, error.message)
+    }
     const v2 = entry.profile === 'strict' || entry.state_format === 'yjs-update-v2'
     const state = v2 ? Y.encodeStateAsUpdateV2(document) : Y.encodeStateAsUpdate(document)
 

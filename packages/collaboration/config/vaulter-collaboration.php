@@ -48,6 +48,8 @@ return [
     // `durable` — the hub acknowledges an edit only with the backend receipt.
     'mode' => env('VAULTER_COLLAB_MODE', 'buffered'),
     'strict_profile' => env('VAULTER_COLLAB_STRICT_PROFILE', false),
+    // Strict rooms only. Each vendor/name needs matching schema_versions and state_formats in the Hub.
+    'host_yjs_documents' => [],
     'limits' => [
         // The largest decoded Yjs update one append carries, and the largest append request body (413 above either,
         // checked before the body is decoded).

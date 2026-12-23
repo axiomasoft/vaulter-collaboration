@@ -46,7 +46,8 @@ final readonly class CollaborationOptions implements OptionsFactory
     public static function fromArray(array $config, string $path = 'vaulter-collaboration'): self
     {
         $validator = new ConfigurationValidator;
-        $validator->rejectUnknownKeys($config, ['hub', 'control', 'max_state_bytes', 'mode', 'strict_profile', 'limits', 'compaction', 'drain', 'retention', 'schedule'], $path);
+        $validator->rejectUnknownKeys($config, ['hub', 'control', 'max_state_bytes', 'mode', 'strict_profile', 'host_yjs_documents', 'limits', 'compaction', 'drain', 'retention', 'schedule'], $path);
+        self::validateHostDocuments($validator, Arr::get($config, 'host_yjs_documents', []), $path.'.host_yjs_documents');
         $section = Arr::get($config, 'hub', []);
         if (!is_array($section)) {
             $validator->add($path.'.hub', 'must be an array');
@@ -106,6 +107,38 @@ final readonly class CollaborationOptions implements OptionsFactory
         [$sanitized, $webhookSecret, $jwtKeyEntries] = self::extractSecrets($config);
 
         return new self($sanitized, $webhookSecret, $jwtKeyEntries);
+    }
+
+    private static function validateHostDocuments(ConfigurationValidator $validator, mixed $entries, string $path): void
+    {
+        if (!is_array($entries)) {
+            $validator->add($path, 'must be an array');
+
+            return;
+        }
+
+        foreach ($entries as $type => $entry) {
+            $key = $path.'.'.$type;
+            if (!is_string($type) || preg_match('/\A[a-z0-9-]+\/[a-z0-9-]+\z/', $type) !== 1 || str_starts_with($type, 'vaulter/')) {
+                $validator->add($key, 'must use a non-reserved vendor/name key');
+            }
+            if (!is_array($entry)) {
+                $validator->add($key, 'must be an array');
+
+                continue;
+            }
+
+            $validator->rejectUnknownKeys($entry, ['schema_versions', 'state_formats'], $key);
+            $versions = $entry['schema_versions'] ?? null;
+            if (!is_array($versions) || !array_is_list($versions) || $versions === []
+                || !array_all($versions, static fn (mixed $v): bool => is_int($v) && $v > 0 && $v <= 9007199254740991)
+                || count(array_unique($versions)) !== count($versions)) {
+                $validator->add($key.'.schema_versions', 'must be a nonempty list of distinct positive safe integers');
+            }
+            if (($entry['state_formats'] ?? null) !== ['yjs-update-v2']) {
+                $validator->add($key.'.state_formats', 'must contain only yjs-update-v2');
+            }
+        }
     }
 
     /** Host context is captured as values; this snapshot never retains the config repository. */
@@ -179,6 +212,17 @@ final readonly class CollaborationOptions implements OptionsFactory
     public function strictProfile(): bool
     {
         return $this->value('vaulter-collaboration.strict_profile', false) === true;
+    }
+
+    public function supportsHostYjsDocument(string $documentType, string $stateFormat, int $schemaVersion): bool
+    {
+        /** @var array<string, array{schema_versions: list<int>, state_formats: list<string>}> $entries */
+        $entries = $this->values['host_yjs_documents'] ?? [];
+        $entry = $entries[$documentType] ?? null;
+
+        return $this->strictProfile() && $entry !== null
+            && in_array($schemaVersion, $entry['schema_versions'], true)
+            && in_array($stateFormat, $entry['state_formats'], true);
     }
 
     /** The largest decoded Yjs update one append may carry. */
