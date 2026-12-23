@@ -68,6 +68,9 @@ Route::prefix($routes->versionedPrefix())
         Route::post('collaboration/hub/commands/settle', HubCommandController::class)
             ->middleware([LimitHubAppend::class.':'.LimitHubAppend::APPEND, VerifyHubSignature::class, TraceCollaborationCall::class])
             ->name('collaboration.hub.commands.settle');
+        Route::post('collaboration/hub/branches/recover', HubCommandController::class)
+            ->middleware([LimitHubAppend::class.':'.LimitHubAppend::APPEND, VerifyHubSignature::class, TraceCollaborationCall::class])
+            ->name('collaboration.hub.branches.recover');
         Route::post('collaboration/hub/compaction/lease', HubCompactionLeaseController::class)
             ->middleware([LimitHubAppend::class, VerifyHubSignature::class])
             ->name('collaboration.hub.compaction.lease');

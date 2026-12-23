@@ -511,6 +511,7 @@ function ownerCode(response) {
 export const acquireOwnership = (body, options = {}) => ownerCall('ownership/acquire', body, options)
 export const renewOwnership = (body, options = {}) => ownerCall('ownership/renew', body, options)
 export const nextCommand = (body, options = {}) => ownerCall('commands/next', body, options)
+export const recoverBranch = (body, options = {}) => ownerCall('branches/recover', body, options)
 
 function commandResultMatches(result, request) {
   // A prior owner may already have settled this row at a different base position.

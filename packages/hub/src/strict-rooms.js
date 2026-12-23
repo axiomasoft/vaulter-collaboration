@@ -176,6 +176,13 @@ export function createStrictRooms({
         submitUpdate(update, principal) {
           return seq.submitUpdate({ ...update, subject: principal?.id })
         },
+        recoverBranch({ baseSeq, envelopes }) {
+          return seq.recoverBranch(envelopes, baseSeq, (payload) => backend.recoverBranch({
+            ...credentials,
+            base_seq: payload.baseSeq,
+            envelopes: payload.envelopes,
+          }, backendOptions))
+        },
         serverWrite(change, request) {
           return seq.serverUpdate(change, clientId, async (update) => {
             const result = await backend.append({

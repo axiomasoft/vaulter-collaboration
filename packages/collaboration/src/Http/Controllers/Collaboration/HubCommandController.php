@@ -16,6 +16,7 @@ use Vaulter\Collaboration\Exceptions\CollaborationPermissionsStaleException;
 use Vaulter\Collaboration\Exceptions\CollaborationUpdateTooLargeException;
 use Vaulter\Collaboration\HocuspocusCollaborationDriver;
 use Vaulter\Collaboration\Http\Support\HubProtocol;
+use Vaulter\Collaboration\Persistence\BranchRecovery;
 use Vaulter\Collaboration\Persistence\CommandJournal;
 use Vaulter\Collaboration\Persistence\Head;
 use Vaulter\Collaboration\Persistence\LogSnapshot;
@@ -54,6 +55,7 @@ final readonly class HubCommandController
             'vaulter.v1.collaboration.hub.ownership.renew' => $this->renew($request),
             'vaulter.v1.collaboration.hub.commands.next' => $this->next($request),
             'vaulter.v1.collaboration.hub.commands.settle' => $this->settle($request),
+            'vaulter.v1.collaboration.hub.branches.recover' => $this->recoverBranch($request),
             default => abort(404),
         };
     }
@@ -189,6 +191,24 @@ final readonly class HubCommandController
         return HubProtocol::mark(new JsonResponse(
             $this->journal->settle($id, $owner, $fence, $generation, $base, $fingerprint, $envelopes, $evidence, $reason, protocol: $this->driver->version()),
         ));
+    }
+
+    private function recoverBranch(Request $request): JsonResponse
+    {
+        return $this->locked($request, function (LockedDocumentState $doc) use ($request): array {
+            [$owner, $fence] = $this->owner($request);
+            $generation = $this->position($request->input('generation'), 'generation');
+            $base = $this->position($request->input('base_seq'), 'base_seq');
+            $rawEnvelopes = $request->input('envelopes', []);
+            if (!is_array($rawEnvelopes) || !array_is_list($rawEnvelopes) || $rawEnvelopes === [] || count($rawEnvelopes) > BranchRecovery::MAX_ENVELOPES) {
+                throw $this->invalid('envelopes');
+            }
+            $envelopes = array_map(fn (mixed $row): UpdateEnvelope => $this->envelope($row, $generation), $rawEnvelopes);
+            $head = $this->rooms->assertStrictRecovery($doc, $owner, $fence);
+            $recovery = new BranchRecovery($this->db, $this->state, $this->rooms, $this->updates);
+
+            return $recovery->recoverLocked($doc, $head, $base, $envelopes);
+        });
     }
 
     /** @param Closure(LockedDocumentState): array<string, mixed> $operation */

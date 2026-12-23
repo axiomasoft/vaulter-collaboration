@@ -143,6 +143,18 @@ final readonly class RoomOwnership
         return $head;
     }
 
+    /** Verify the caller holds an active strict-profile journal lease before branch recovery. */
+    #[Internal]
+    public function assertStrictRecovery(LockedDocumentState $document, string $ownerId, int $fence): Head
+    {
+        $head = $this->assertOwner($document, $ownerId, $fence);
+        if ($head->protocol !== 'yjs/2') {
+            throw new RoomWriteConflict('unsupported_binding');
+        }
+
+        return $head;
+    }
+
     #[Internal]
     public function strictHead(LockedDocumentState $document): Head
     {

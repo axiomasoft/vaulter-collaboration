@@ -41,6 +41,9 @@ export const CollaborationRecoveryPanel = defineComponent({
     draftPersistence: Boolean,
     announcement: String,
     canView: Boolean,
+    decision: String as PropType<'merge' | 'conflict' | 'blocked' | 'noop' | 'copy' | null>,
+    reason: String,
+    conflictCount: Number,
     host: Object as PropType<DraftRecoveryHost>,
     locale: { type: String as PropType<'ru' | 'en'>, default: 'en' },
   },
@@ -94,6 +97,8 @@ export const CollaborationRecoveryPanel = defineComponent({
       const warning = props.canView && !props.draftPersistence && (draft || evidence?.localPendingCount)
         ? t.storage : ''
       const message = result.value ? t[result.value] : ''
+      const blocked = props.decision === 'blocked'
+      const showDraft = !!draft && !blocked
       return h('section', { class: 'vaulter-collaboration-recovery' }, [
         h('p', { role: 'status', 'aria-atomic': 'true' },
           [props.announcement, warning, message].filter(Boolean).join(' ')),
@@ -102,8 +107,10 @@ export const CollaborationRecoveryPanel = defineComponent({
           h('li', [t.pending, ' · ', String(evidence.localPendingCount)]),
           h('li', [t.ack, ' · ', evidence.lastPersistedAt ?? t.none, receipt ? ' #' + receipt.seq : '']),
         ]) : null,
-        draft ? h('div', [
+        showDraft ? h('div', [
           h('strong', [t.draft, ' ', String(draft.generation)]),
+          props.decision ? h('p', { 'data-recovery-decision': props.decision },
+            [props.decision, props.reason ? ` (${props.reason})` : '', props.conflictCount ? ` · ${props.conflictCount}` : ''].join('')) : null,
           !(draft as CollaborationDraft).stateBase64 || comparison.value?.partial ? h('p', t.partial) : null,
           ...(props.host ? (['compare', 'copy'] as const).map(action => h('button', {
             type: 'button', disabled: busy.value, onClick: () => { void perform(action) },

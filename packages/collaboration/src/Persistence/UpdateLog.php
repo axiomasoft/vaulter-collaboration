@@ -99,6 +99,13 @@ final readonly class UpdateLog
         });
     }
 
+    /** @return int current head sequence for a locked document */
+    #[Internal]
+    public function currentHeadSeq(LockedDocumentState $locked): int
+    {
+        return $this->rooms->head($locked)?->headSeq ?? 0;
+    }
+
     /**
      * Write one physical update in the caller's transaction, with the document and head already locked and authorized.
      * A command supplies its allocated sequence and disallows receipt replay inside the new command's interval.

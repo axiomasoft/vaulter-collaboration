@@ -642,8 +642,30 @@ export function createRoomSequencer({
     })
   }
 
+  function recoverBranch(envelopes, expectedBaseSeq, persist) {
+    return write(async () => {
+      if (!Array.isArray(envelopes) || envelopes.length === 0) {
+        throw refusal('empty_envelopes')
+      }
+      return await enqueue(async () => {
+        await catchUp()
+        if (appliedSeq !== expectedBaseSeq) {
+          throw refusal('base_moved')
+        }
+        onCasAttempt()
+        const receipt = await persist({ baseSeq: appliedSeq, envelopes })
+        assertOpen()
+        if (!Number.isSafeInteger(receipt?.to_seq) || receipt.to_seq < appliedSeq) {
+          throw refusal('invalid_receipt')
+        }
+        await catchUp(receipt.to_seq)
+        return receipt
+      })
+    })
+  }
+
   return {
-    submitUpdate, serverUpdate, runCommand,
+    submitUpdate, serverUpdate, runCommand, recoverBranch,
     catchUp: (minimum = -1, startedAtNs = null) => enqueueOnChain(() => catchUp(minimum, startedAtNs), true),
     get appliedSeq() { return appliedSeq },
     get queueDepth() { return pendingWrites + pendingExternalChain },

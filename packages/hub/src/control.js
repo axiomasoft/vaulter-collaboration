@@ -100,6 +100,13 @@ export function parseControlMessage(raw) {
     }
     return { ok: true, message: { type: 'wakeup', document_id: message.document_id, generation: message.generation, position: message.position } }
   }
+  if (message.type === 'generation_reset') {
+    if (typeof message.document_id !== 'string' || message.document_id.length > 64 || message.document_id === ''
+      || !Number.isSafeInteger(message.generation) || message.generation < 0) {
+      return { ok: false, reason: 'generation_reset' }
+    }
+    return { ok: true, message: { type: 'generation_reset', document_id: message.document_id, generation: message.generation } }
+  }
   if (message.type === 'compaction_wakeup') {
     if (message.document_id !== undefined && message.document_id !== null
       && (typeof message.document_id !== 'string' || message.document_id.length > 64 || message.document_id === '')) {
