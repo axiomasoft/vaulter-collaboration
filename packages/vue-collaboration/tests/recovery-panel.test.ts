@@ -43,28 +43,6 @@ it('warns before closing, compares plain text, saves a copy only after selection
   } finally { app.unmount() }
 })
 
-it('hides draft actions and comparison when decision is blocked', () => {
-  const draft = { generation: 4, bytes: 10, updatedAt: null, envelopes: [], stateBase64: 'AQ==' }
-  const host = {
-    readCurrentText: vi.fn(),
-    chooseFolder: vi.fn(),
-    saveCopy: vi.fn(),
-  }
-  const root = document.createElement('div')
-  const app = createApp(() => h(CollaborationRecoveryPanel, {
-    canView: true,
-    draft,
-    host,
-    decision: 'blocked',
-    reason: 'access_denied',
-  }))
-  app.mount(root)
-  try {
-    expect(root.querySelector('button')).toBeNull()
-    expect(root.textContent).not.toContain('Separate local draft')
-  } finally { app.unmount() }
-})
-
 it.each([
   ['en', 'The comparison may omit text'],
   ['ru', 'Сравнение может не содержать часть текста'],

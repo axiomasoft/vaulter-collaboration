@@ -148,6 +148,9 @@ final readonly class RoomOwnership
     public function assertStrictRecovery(LockedDocumentState $document, string $ownerId, int $fence): Head
     {
         $head = $this->assertOwner($document, $ownerId, $fence);
+        if ($head->profile !== 'strict') {
+            throw new RoomWriteConflict('strict_profile_required');
+        }
         if ($head->protocol !== 'yjs/2') {
             throw new RoomWriteConflict('unsupported_binding');
         }
