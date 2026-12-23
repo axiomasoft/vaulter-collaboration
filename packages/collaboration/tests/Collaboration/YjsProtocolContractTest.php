@@ -159,7 +159,7 @@ it('requires a strict host binding before a Yjs grant can be issued', function (
 });
 
 it('rejects invalid host registrations at configuration time', function (mixed $entries): void {
-    expect(fn () => CollaborationOptions::fromArray(['host_yjs_documents' => $entries]))->toThrow(InvalidConfiguration::class);
+    expect(fn (): CollaborationOptions => CollaborationOptions::fromArray(['host_yjs_documents' => $entries]))->toThrow(InvalidConfiguration::class);
 })->with(function (): Generator {
     $valid = ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2']];
     yield 'null' => [null];

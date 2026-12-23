@@ -120,3 +120,108 @@ it('keeps a timestamp tolerance of at least one second', function (): void {
     expect(config_of(['hub' => ['timestamp_tolerance' => 0]])->hubTimestampTolerance())->toBe(1)
         ->and(config_of()->hubTimestampTolerance())->toBe(300);
 });
+
+it('accepts valid host_yjs_documents schema_versions and state_formats', function (): void {
+    $config = config_of([
+        'strict_profile' => true,
+        'host_yjs_documents' => [
+            'acme/single' => [
+                'schema_versions' => [1],
+                'state_formats' => ['yjs-update-v2'],
+            ],
+            'acme/multi' => [
+                'schema_versions' => [1, 2, 9007199254740991],
+                'state_formats' => ['yjs-update-v2'],
+            ],
+        ],
+    ]);
+
+    expect($config->supportsHostYjsDocument('acme/single', 'yjs-update-v2', 1))->toBeTrue()
+        ->and($config->supportsHostYjsDocument('acme/single', 'yjs-update-v2', 2))->toBeFalse()
+        ->and($config->supportsHostYjsDocument('acme/multi', 'yjs-update-v2', 9007199254740991))->toBeTrue()
+        ->and($config->supportsHostYjsDocument('acme/multi', 'yjs-update-v1', 1))->toBeFalse();
+});
+
+it('rejects invalid host_yjs_documents schema_versions', function (mixed $versions): void {
+    expect(fn (): CollaborationOptions => config_of([
+        'host_yjs_documents' => [
+            'acme/doc' => [
+                'schema_versions' => $versions,
+                'state_formats' => ['yjs-update-v2'],
+            ],
+        ],
+    ]))->toThrow(
+        InvalidConfiguration::class,
+        'vaulter-collaboration.host_yjs_documents.acme/doc.schema_versions: must be a nonempty list of distinct positive safe integers',
+    );
+})->with([
+    'string element' => [['1']],
+    'float element' => [[1.0]],
+    'bool element' => [[true]],
+    'null element' => [[null]],
+    'array element' => [[[1]]],
+    'adjacent duplicate' => [[1, 1]],
+    'non-adjacent duplicate' => [[1, 2, 1]],
+    'zero' => [[0]],
+    'negative' => [[-1]],
+    'above max safe integer' => [[9007199254740992]],
+    'empty list' => [[]],
+    'non-zero-indexed int map' => [[1 => 1]],
+    'string-keyed map' => [['a' => 1]],
+    'non-array string' => ['1'],
+    'non-array int' => [1],
+    'non-array null' => [null],
+]);
+
+it('rejects invalid host_yjs_documents keys, unknown entry keys, and invalid state_formats', function (array $entries, string $expectedMessage): void {
+    expect(fn (): CollaborationOptions => config_of([
+        'host_yjs_documents' => $entries,
+    ]))->toThrow(InvalidConfiguration::class, $expectedMessage);
+})->with([
+    'reserved vaulter prefix' => [
+        ['vaulter/doc' => ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2']]],
+        'vaulter-collaboration.host_yjs_documents.vaulter/doc: must use a non-reserved vendor/name key',
+    ],
+    'uppercase vendor and name' => [
+        ['Vendor/Doc' => ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2']]],
+        'vaulter-collaboration.host_yjs_documents.Vendor/Doc: must use a non-reserved vendor/name key',
+    ],
+    'missing slash' => [
+        ['no-slash' => ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2']]],
+        'vaulter-collaboration.host_yjs_documents.no-slash: must use a non-reserved vendor/name key',
+    ],
+    'non-string key' => [
+        [0 => ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2']]],
+        'vaulter-collaboration.host_yjs_documents.0: must use a non-reserved vendor/name key',
+    ],
+    'unknown entry key' => [
+        ['acme/doc' => ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2'], 'extra' => true]],
+        'vaulter-collaboration.host_yjs_documents.acme/doc.extra',
+    ],
+    'missing state_formats' => [
+        ['acme/doc' => ['schema_versions' => [1]]],
+        'vaulter-collaboration.host_yjs_documents.acme/doc.state_formats: must contain only yjs-update-v2',
+    ],
+    'empty state_formats' => [
+        ['acme/doc' => ['schema_versions' => [1], 'state_formats' => []]],
+        'vaulter-collaboration.host_yjs_documents.acme/doc.state_formats: must contain only yjs-update-v2',
+    ],
+    'unsupported state_format' => [
+        ['acme/doc' => ['schema_versions' => [1], 'state_formats' => ['yjs-update-v1']]],
+        'vaulter-collaboration.host_yjs_documents.acme/doc.state_formats: must contain only yjs-update-v2',
+    ],
+    'extra state_format' => [
+        ['acme/doc' => ['schema_versions' => [1], 'state_formats' => ['yjs-update-v2', 'other']]],
+        'vaulter-collaboration.host_yjs_documents.acme/doc.state_formats: must contain only yjs-update-v2',
+    ],
+    'non-list state_formats' => [
+        ['acme/doc' => ['schema_versions' => [1], 'state_formats' => [1 => 'yjs-update-v2']]],
+        'vaulter-collaboration.host_yjs_documents.acme/doc.state_formats: must contain only yjs-update-v2',
+    ],
+]);
+
+it('rejects non-array host_yjs_documents root', function (): void {
+    expect(fn (): CollaborationOptions => config_of([
+        'host_yjs_documents' => 'invalid',
+    ]))->toThrow(InvalidConfiguration::class, 'vaulter-collaboration.host_yjs_documents: must be an array');
+});
