@@ -63,7 +63,7 @@ final class BranchRecoveryTest extends TestCase
     public function testRejectsBaseMovedWhenHeadSeqDiffers(): void
     {
         $recovery = $this->makeRecoveryWithoutDependencies();
-        $head = $this->makeHead(profile: 'strict', headSeq: 23);
+        $head = $this->makeHead(profile: 'strict', headSeq: 21);
         $locked = $this->makeLocked(generation: 4);
 
         $this->expectException(RoomWriteConflict::class);

@@ -1,0 +1,1711 @@
+[
+  {
+    "id": "MG05-01",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "merge",
+      "reason": "independent_blocks",
+      "appends": 1,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [],
+      "candidate": {
+        "route": "journal",
+        "blocks": {
+          "a": "АБВ",
+          "b": "Срок!"
+        },
+        "remainingUpdateIds": [
+          "u1"
+        ]
+      }
+    }
+  },
+  {
+    "id": "MG05-02",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "delete",
+          "a",
+          0,
+          1
+        ]
+      ],
+      "stateVectorUnchanged": true
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "merge",
+      "reason": "delete_only",
+      "appends": 1,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [],
+      "candidate": {
+        "route": "journal",
+        "blocks": {
+          "a": "БВ",
+          "b": "Срок"
+        },
+        "remainingUpdateIds": [
+          "u1"
+        ]
+      }
+    }
+  },
+  {
+    "id": "MG05-03",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "a",
+          2,
+          "Г"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "conflict",
+      "reason": "same_gap",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [
+        {
+          "code": "same_gap"
+        }
+      ]
+    }
+  },
+  {
+    "id": "MG05-04",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "removeBlock",
+          "a"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "conflict",
+      "reason": "delete_edit",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [
+        {
+          "code": "delete_edit"
+        }
+      ]
+    }
+  },
+  {
+    "id": "MG05-05",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "canRead": false
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "access_denied",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-06",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "revokeEditBeforeCommit": true
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "access_denied",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-07",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "Г"
+        ]
+      ],
+      "receipts": {
+        "u1": 19
+      },
+      "wrongDigest": [
+        "u1"
+      ]
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "idempotency_conflict",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-08",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ],
+      "receipts": {
+        "u1": 19
+      }
+    },
+    "expected": {
+      "decision": "noop",
+      "reason": "already_committed",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-09",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ],
+        [
+          "u2",
+          "insert",
+          "a",
+          3,
+          "Г"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 20,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ],
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {
+        "u1": 19
+      }
+    },
+    "expected": {
+      "decision": "merge",
+      "reason": "prefix_confirmed",
+      "appends": 1,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [],
+      "candidate": {
+        "route": "journal",
+        "blocks": {
+          "a": "АБВГ",
+          "b": "Срок!"
+        },
+        "remainingUpdateIds": [
+          "u2"
+        ]
+      }
+    }
+  },
+  {
+    "id": "MG05-10",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u2",
+          "insert",
+          "a",
+          3,
+          "Г"
+        ]
+      ],
+      "omitDependencies": [
+        "u1"
+      ],
+      "omittedOps": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "missing_dependencies",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-11",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "activeSession": "S2",
+      "canReconstruct": true
+    },
+    "expected": {
+      "decision": "merge",
+      "reason": "writer_changed",
+      "appends": 1,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [],
+      "candidate": {
+        "route": "command",
+        "blocks": {
+          "a": "АБВ",
+          "b": "Срок!"
+        },
+        "remainingUpdateIds": []
+      }
+    }
+  },
+  {
+    "id": "MG05-12",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ],
+      "encodedWriter": 2147483699
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "client_id_conflict",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-13",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 5,
+      "headSeq": 0,
+      "ops": [],
+      "receipts": {},
+      "reason": "restore"
+    },
+    "expected": {
+      "decision": "conflict",
+      "reason": "restored_generation",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [
+        {
+          "code": "restored_generation"
+        }
+      ]
+    }
+  },
+  {
+    "id": "MG05-14",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      },
+      "expired": true
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ],
+      "fullProjection": {
+        "a": "АБВ",
+        "b": "Срок"
+      }
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "canExport": true,
+      "canCreateCopy": true
+    },
+    "expected": {
+      "decision": "copy",
+      "reason": "base_expired",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-15",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      },
+      "expired": true
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ],
+      "fullProjection": null
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "base_unavailable",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-16",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 18,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      },
+      "historyPin": true
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "compactedThrough": 19
+    },
+    "expected": {
+      "decision": "merge",
+      "reason": "history_pin",
+      "appends": 1,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [],
+      "candidate": {
+        "route": "journal",
+        "blocks": {
+          "a": "АБВ",
+          "b": "Срок!"
+        },
+        "remainingUpdateIds": [
+          "u1"
+        ]
+      }
+    }
+  },
+  {
+    "id": "MG05-17",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "buffered",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "pending": true
+    },
+    "expected": {
+      "decision": "conflict",
+      "reason": "checkpoint_required",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [
+        {
+          "code": "checkpoint_required"
+        }
+      ]
+    }
+  },
+  {
+    "id": "MG05-18",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "snapshot",
+      "profile": null,
+      "generation": 5,
+      "headSeq": null,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "reason": "planned_transition",
+      "etag": "\"R\"",
+      "pending": false
+    },
+    "expected": {
+      "decision": "merge",
+      "reason": "to_snapshot",
+      "appends": 0,
+      "snapshotWrites": 1,
+      "losses": [],
+      "conflicts": [],
+      "candidate": {
+        "route": "snapshot",
+        "blocks": {
+          "a": "АБВ",
+          "b": "Срок!"
+        },
+        "remainingUpdateIds": []
+      }
+    }
+  },
+  {
+    "id": "MG05-19",
+    "base": {
+      "revision": "B",
+      "mode": "snapshot",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": null,
+      "seq": null,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": null,
+      "writer": null,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ],
+      "fullProjection": {
+        "a": "АБВ",
+        "b": "Срок"
+      }
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 5,
+      "headSeq": 2,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "reason": "planned_transition",
+      "canReconstruct": true
+    },
+    "expected": {
+      "decision": "merge",
+      "reason": "to_journal",
+      "appends": 1,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [],
+      "candidate": {
+        "route": "command",
+        "blocks": {
+          "a": "АБВ",
+          "b": "Срок!"
+        },
+        "remainingUpdateIds": []
+      }
+    }
+  },
+  {
+    "id": "MG05-20",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "headSeqAtCommit": 20
+    },
+    "expected": {
+      "decision": "conflict",
+      "reason": "base_moved",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [
+        {
+          "code": "base_moved"
+        }
+      ]
+    }
+  },
+  {
+    "id": "MG05-21",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "priorCommitStatus": "unknown"
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "status_unknown",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-22",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ],
+      "decodedBytes": 8388609
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "request_budget",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-23",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      },
+      "parents": [
+        "B"
+      ]
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "history_invalid",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-24",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      },
+      "commonAncestors": [
+        "B",
+        "B2"
+      ],
+      "incomparable": true
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "conflict",
+      "reason": "ambiguous_base",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [
+        {
+          "code": "ambiguous_base"
+        }
+      ]
+    }
+  },
+  {
+    "id": "MG05-25",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {},
+      "workspaceChanged": true
+    },
+    "expected": {
+      "decision": "blocked",
+      "reason": "access_denied",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-26",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "insert",
+          "a",
+          2,
+          "В"
+        ],
+        [
+          "u2",
+          "insert",
+          "a",
+          3,
+          "Г"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "merge",
+      "reason": "batch",
+      "appends": 2,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [],
+      "candidate": {
+        "route": "journal",
+        "blocks": {
+          "a": "АБВГ",
+          "b": "Срок!"
+        },
+        "remainingUpdateIds": [
+          "u1",
+          "u2"
+        ]
+      }
+    }
+  },
+  {
+    "id": "MG05-27",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": []
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "insert",
+          "b",
+          4,
+          "!"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "noop",
+      "reason": "unchanged",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": []
+    }
+  },
+  {
+    "id": "MG05-28",
+    "base": {
+      "revision": "B",
+      "mode": "journal",
+      "generation": 4,
+      "schema": 2,
+      "checkpointSeq": 15,
+      "seq": 18,
+      "blocks": {
+        "a": "АБ",
+        "b": "Срок"
+      }
+    },
+    "local": {
+      "revision": "L",
+      "branchId": "b1",
+      "session": "S",
+      "writer": 2147483651,
+      "ops": [
+        [
+          "u1",
+          "replace",
+          "a",
+          0,
+          1,
+          "Я"
+        ]
+      ]
+    },
+    "remote": {
+      "revision": "R",
+      "mode": "journal",
+      "profile": "strict",
+      "generation": 4,
+      "headSeq": 19,
+      "ops": [
+        [
+          "r1",
+          "replace",
+          "a",
+          0,
+          1,
+          "Ю"
+        ]
+      ],
+      "receipts": {}
+    },
+    "expected": {
+      "decision": "conflict",
+      "reason": "text_overlap",
+      "appends": 0,
+      "snapshotWrites": 0,
+      "losses": [],
+      "conflicts": [
+        {
+          "code": "text_overlap"
+        }
+      ]
+    }
+  }
+]

@@ -9,7 +9,7 @@ import {
   validateRecoveryEnvelopes,
 } from '../src/branch-recovery.js'
 
-const vectorsPath = '/home/vostrikov/projects/packages/vaulter/plan/office-next/examples/contracts/MG05.json'
+const vectorsPath = new URL('../../../contracts/merge/MG05.json', import.meta.url)
 const vectors = JSON.parse(fs.readFileSync(vectorsPath, 'utf8'))
 
 test('MG05.json scenarios 01-13 match expected decisions, reasons, blocks, and immutability', () => {

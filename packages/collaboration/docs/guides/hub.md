@@ -222,7 +222,7 @@ here is authenticated except `POST /control`, so keep it off public networks.
 | `GET /stats` | `{rooms, connections}` as JSON. |
 | `POST /control` | A control message of the backend, signed like every hub call; without a valid signature `401` and nothing changes, a body above the limit `413`. Used with `vaulter-collaboration.control.transport = http`. |
 
-Metrics (all prefixed `collab_`): `ready`, `draining`, `writes_stopped`, `active_rooms`, `active_connections`,
+Metrics (all prefixed `collab_`): `ready`, `draining`, `writes_stopped`, `active_rooms`, `active_connections`, `active_timers`,
 `heap_bytes_per_room`, `sequencer_queue_depth`, `catchup_duration_seconds`, `cas_attempts_total`, `base_moved_retries_total`,
 `handoffs_4412_total`, `pending_updates`, `pending_bytes`, `pending_oldest_seconds`, `appended_total`,
 `append_retries_total`, `append_failures_total`, `append_dropped_total`, `append_latency_seconds`,
