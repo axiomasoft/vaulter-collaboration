@@ -15,12 +15,12 @@ use Vaulter\Documents\State\LockedDocumentState;
 
 final class BranchRecoveryTest extends TestCase
 {
-    public function testMaxEnvelopesMatchesProtocolLimit(): void
+    public function test_max_envelopes_matches_protocol_limit(): void
     {
         self::assertSame(128, BranchRecovery::MAX_ENVELOPES);
     }
 
-    public function testRejectsNonStrictProfile(): void
+    public function test_rejects_non_strict_profile(): void
     {
         $recovery = $this->makeRecoveryWithoutDependencies();
         $head = $this->makeHead(profile: 'standard', headSeq: 22);
@@ -32,7 +32,7 @@ final class BranchRecoveryTest extends TestCase
         $recovery->recoverLocked($locked, $head, 22, [$this->makeEnvelope('u1', 4, 'a')]);
     }
 
-    public function testRejectsEmptyBatch(): void
+    public function test_rejects_empty_batch(): void
     {
         $recovery = $this->makeRecoveryWithoutDependencies();
         $head = $this->makeHead(profile: 'strict', headSeq: 22);
@@ -44,7 +44,7 @@ final class BranchRecoveryTest extends TestCase
         $recovery->recoverLocked($locked, $head, 22, []);
     }
 
-    public function testRejectsBatchExceedingMaxEnvelopes(): void
+    public function test_rejects_batch_exceeding_max_envelopes(): void
     {
         $recovery = $this->makeRecoveryWithoutDependencies();
         $head = $this->makeHead(profile: 'strict', headSeq: 22);
@@ -60,7 +60,7 @@ final class BranchRecoveryTest extends TestCase
         $recovery->recoverLocked($locked, $head, 22, $envelopes);
     }
 
-    public function testRejectsBaseMovedWhenHeadSeqDiffers(): void
+    public function test_rejects_base_moved_when_head_seq_differs(): void
     {
         $recovery = $this->makeRecoveryWithoutDependencies();
         $head = $this->makeHead(profile: 'strict', headSeq: 21);
@@ -72,7 +72,7 @@ final class BranchRecoveryTest extends TestCase
         $recovery->recoverLocked($locked, $head, 22, [$this->makeEnvelope('u1', 4, 'a')]);
     }
 
-    public function testTransactionalRollbackOnSecondEnvelopeFailure(): void
+    public function test_transactional_rollback_on_second_envelope_failure(): void
     {
         $committedHead = 22;
         $committedReceipts = [];
@@ -113,7 +113,7 @@ final class BranchRecoveryTest extends TestCase
 
     private function makeRecoveryWithoutDependencies(): BranchRecovery
     {
-        return (new ReflectionClass(BranchRecovery::class))->newInstanceWithoutConstructor();
+        return new ReflectionClass(BranchRecovery::class)->newInstanceWithoutConstructor();
     }
 
     private function makeHead(string $profile, int $headSeq): Head

@@ -29,9 +29,8 @@ final readonly class BranchRecovery
     ) {}
 
     /**
-     * @param list<UpdateEnvelope>                  $envelopes
-     * @param Closure(LockedDocumentState): void    $authorize
-     *
+     * @param  list<UpdateEnvelope>                                                                     $envelopes
+     * @param  Closure(LockedDocumentState): void                                                       $authorize
      * @return array{generation: int, from_seq: int, to_seq: int, receipts: list<array<string, mixed>>}
      */
     public function recover(
@@ -54,8 +53,7 @@ final readonly class BranchRecovery
     }
 
     /**
-     * @param list<UpdateEnvelope> $envelopes
-     *
+     * @param  list<UpdateEnvelope>                                                                     $envelopes
      * @return array{generation: int, from_seq: int, to_seq: int, receipts: list<array<string, mixed>>}
      */
     public function recoverLocked(

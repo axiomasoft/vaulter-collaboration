@@ -103,7 +103,7 @@ final readonly class UpdateLog
     #[Internal]
     public function currentHeadSeq(LockedDocumentState $locked): int
     {
-        return $this->rooms->head($locked)?->headSeq ?? 0;
+        return $this->rooms->head($locked)->headSeq ?? 0;
     }
 
     /**
