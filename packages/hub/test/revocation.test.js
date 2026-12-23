@@ -396,3 +396,44 @@ test('hooks.afterLoadDocument closes a connection revoked between onAuthenticate
   assert.equal(recheckMock.length, 1)
   assert.deepEqual(closes[0], { code: 4403, reason: 'forbidden' })
 })
+
+test('revoking user A during renew closes A while user B continues unaffected', async () => {
+  const { createRevocation } = await import('../src/revocation.js')
+  const { createRegistry } = await import('../src/registry.js')
+  const { roomClaims, token } = await import('./support/revocation.js')
+
+  const registry = createRegistry()
+  const exp = Math.floor(Date.now() / 1000) + 300
+  const jwtA = token(roomClaims({ sub: 'user-a', drive: 'd1', document: 'doc-1', tenant: 't-a', scope: 'write', exp, jti: 'jti-a' }))
+  const jwtB = token(roomClaims({ sub: 'user-b', drive: 'd1', document: 'doc-1', tenant: 't-b', scope: 'write', exp, jti: 'jti-b' }))
+
+  const closesA = []
+  const closesB = []
+  const connA = { close: (c) => closesA.push(c), webSocket: { close: (code, reason) => closesA.push({ code, reason }) }, sendStateless() {} }
+  const connB = { close: (c) => closesB.push(c), webSocket: { close: (code, reason) => closesB.push({ code, reason }) }, sendStateless() {} }
+
+  const revocation = createRevocation({
+    registry,
+    backend: {
+      renew: async ({ token: jwt }) => {
+        if (jwt === jwtA) {
+          return { ok: false, status: 403, code: 'forbidden' }
+        }
+        return { ok: true, renewed: { token: jwtB, exp: exp + 60, scope: 'write', jti: 'jti-b-2' } }
+      },
+      recheck: async () => ({ ok: true, results: [] }),
+    },
+    log: quietLog,
+  })
+
+  const entryA = revocation.track({ connection: connA, context: { token: jwtA, mode: 'rw', exp }, documentName: 'vaulter.documents.d1.doc-1.0' })
+  const entryB = revocation.track({ connection: connB, context: { token: jwtB, mode: 'rw', exp }, documentName: 'vaulter.documents.d1.doc-1.0' })
+
+  await Promise.all([revocation.renew(entryA), revocation.renew(entryB)])
+  assert.equal(entryA.access, 'none')
+  assert.equal(closesA.length > 0, true)
+  assert.equal(entryB.access, 'write')
+  assert.deepEqual(closesB, [])
+  assert.equal(entryB.tenantId, 't-b')
+  revocation.stop()
+})

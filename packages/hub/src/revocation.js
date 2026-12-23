@@ -330,6 +330,7 @@ export function createRevocation({
       return
     }
 
+    const incarnation = entry.id
     entry.renewing = true
     let result
 
@@ -345,7 +346,7 @@ export function createRevocation({
       entry.renewing = false
     }
 
-    if (!live(entry) || entry.access === ACCESS.NONE) {
+    if (!live(entry) || entry.id !== incarnation || entry.access === ACCESS.NONE) {
       return
     }
 

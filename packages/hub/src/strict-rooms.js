@@ -9,8 +9,28 @@ const TICK_MS = 1000
 const RENEW_MS = 4000
 const TAKEOVER_MS = 16_000
 
-function keyOf(documentId, generation) {
-  return `${documentId}:${generation}`
+export function roomKey({ authorityId = null, tenantId = null, driveId = null, documentId, generation }) {
+  return JSON.stringify([
+    authorityId ?? '',
+    tenantId ?? '',
+    driveId ?? '',
+    String(documentId ?? ''),
+    Number(generation),
+  ])
+}
+
+function nonempty(value) {
+  return typeof value === 'string' && value.trim() !== ''
+}
+
+function scopeOf(target, defaultAuthorityId) {
+  return {
+    authorityId: target?.authorityId ?? target?.authority_id ?? defaultAuthorityId ?? null,
+    tenantId: target?.tenantId ?? target?.tenant_id ?? target?.tenant ?? null,
+    driveId: target?.driveId ?? target?.drive_id ?? target?.drive ?? null,
+    documentId: target?.documentId ?? target?.document_id ?? target?.document ?? null,
+    generation: target?.generation,
+  }
 }
 
 /** Owns leases and replays the journal for live rooms and background work. */
@@ -25,6 +45,10 @@ export function createStrictRooms({
   onCasAttempt = () => {},
   onBaseMovedRetry = () => {},
 }) {
+  const defaultAuthorityId = nonempty(conf?.authorityId) ? conf.authorityId.trim() : null
+  const federated = conf?.federatedHub === true
+  const keyFor = (target) => roomKey(scopeOf(target, defaultAuthorityId))
+  const hasFederatedScope = (scope) => nonempty(scope.authorityId) && nonempty(scope.tenantId) && nonempty(scope.driveId) && nonempty(scope.documentId) && Number.isSafeInteger(scope.generation)
   const live = new Map()
   const activeSequencers = new Set()
   const opening = new Set()
@@ -34,7 +58,7 @@ export function createStrictRooms({
   let stopping = null
   let running = false
 
-  async function session({ documentId, generation, doc, onFailure = () => {}, traceparent = null, startedAtNs = null }) {
+  async function session({ authorityId = defaultAuthorityId, tenantId = null, driveId = null, documentId, generation, doc, onFailure = () => {}, traceparent = null, startedAtNs = null }) {
     // Release can finish after a replacement starts opening on this same worker.
     // A session-specific owner forces a new fence even after a release timeout.
     const owner = crypto.randomUUID()
@@ -115,7 +139,7 @@ export function createStrictRooms({
         if (seq.appliedSeq < receipt.seq) throw refusal('log_gap')
       }
       return {
-        documentId, generation, fence: credentials.owner_fence, seq, onFailure, close,
+        authorityId, tenantId, driveId, documentId, generation, owner, fence: credentials.owner_fence, seq, onFailure, close,
         pause() {
           if (background > 0 || seq.busy) return false
           paused = true
@@ -171,7 +195,9 @@ export function createStrictRooms({
 
   async function open(loaded, doc, { onFailure, traceparent = null, startedAtNs = null }) {
     if (!enabled) throw refusal('strict_hub_required')
-    const key = keyOf(loaded.document_id, loaded.generation)
+    const scope = scopeOf(loaded, defaultAuthorityId)
+    if (federated && !hasFederatedScope(scope)) throw refusal('incomplete_room_scope')
+    const key = roomKey(scope)
     // Avoid waiting for our own lease when a duplicate open races the live document.
     if (opening.has(key) || live.has(key)) throw refusal('owner_busy')
     opening.add(key)
@@ -184,8 +210,11 @@ export function createStrictRooms({
           const firstStartedNs = initialStartedNs
           initialStartedNs = null
           const entry = await session({
-            documentId: loaded.document_id,
-            generation: loaded.generation,
+            authorityId: scope.authorityId,
+            tenantId: scope.tenantId,
+            driveId: scope.driveId,
+            documentId: scope.documentId,
+            generation: scope.generation,
             doc,
             onFailure,
             traceparent,
@@ -204,14 +233,14 @@ export function createStrictRooms({
   }
 
   async function close(entry) {
-    const key = keyOf(entry.documentId, entry.generation)
+    const key = keyFor(entry)
     if (live.get(key) === entry) live.delete(key)
     await entry.close()
   }
 
   function fault(entry, failure) {
     // An old poll may finish after a replacement has opened under the same key.
-    if (live.get(keyOf(entry.documentId, entry.generation)) !== entry) return
+    if (live.get(keyFor(entry)) !== entry) return
     if (['stale_owner', 'owner_busy', 'collaboration_epoch_mismatch', 'strict_profile_required', 'log_gap', 'journal_hash_mismatch', 'missing_dependencies'].includes(failure?.code)) {
       entry.onFailure(failure)
     } else {
@@ -220,7 +249,12 @@ export function createStrictRooms({
   }
 
   function work(target) {
-    const key = keyOf(target.document, target.generation)
+    const scope = scopeOf(target, defaultAuthorityId)
+    if (federated && !hasFederatedScope(scope)) {
+      log.warn?.('Vaulter collaboration: ignoring background target without complete federated scope')
+      return
+    }
+    const key = roomKey(scope)
     if (opening.has(key) || cold.has(key)) return
     const room = live.get(key)
     if (room) return room.process().catch((failure) => fault(room, failure))
@@ -230,7 +264,14 @@ export function createStrictRooms({
       const doc = new Y.Doc()
       let entry
       try {
-        entry = await session({ documentId: target.document, generation: target.generation, doc })
+        entry = await session({
+          authorityId: scope.authorityId,
+          tenantId: scope.tenantId,
+          driveId: scope.driveId,
+          documentId: scope.documentId,
+          generation: scope.generation,
+          doc,
+        })
         await entry.process()
       } catch (failure) {
         if (!['owner_busy', 'stale_owner', 'collaboration_epoch_mismatch', 'strict_profile_required', 'base_moved'].includes(failure?.code)) {

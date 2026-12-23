@@ -1,0 +1,32 @@
+{
+  "contract": "vaulter.host.module/v1",
+  "module": "vaulter-collaboration",
+  "protocolVersion": 2,
+  "roomKey": ["authorityId", "tenantId", "driveId", "documentId", "generation"],
+  "requiredPorts": [
+    "acquireOwnership",
+    "renewOwnership",
+    "nextCommand",
+    "settleCommand",
+    "append"
+  ],
+  "optionalProviders": [
+    "controlRedis",
+    "controlPostgres",
+    "telemetry"
+  ],
+  "contextBinding": {
+    "workspaceId": ["tenantId", "driveId"],
+    "resourceId": "documentId"
+  },
+  "modes": {
+    "isolated": {
+      "federatedHub": false,
+      "authorityIdRequired": false
+    },
+    "federated": {
+      "federatedHub": true,
+      "authorityIdRequired": true
+    }
+  }
+}

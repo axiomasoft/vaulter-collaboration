@@ -53,6 +53,7 @@ export function sessionOf(context, documentName) {
   const room = roomParts(documentName)
 
   return {
+    tenantId: stringClaim(claims.tenant),
     driveId: stringClaim(claims.drive_id) ?? room.driveId,
     documentId: stringClaim(claims.document_id) ?? room.documentId,
     subjectType: stringClaim(claims.sub_type),

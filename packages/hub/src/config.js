@@ -458,6 +458,8 @@ export function buildConfig(env = process.env) {
 
     // Scaling / ops
     redisUrl: str('VAULTER_COLLAB_REDIS_URL', undefined, env),
+    authorityId: str('VAULTER_COLLAB_AUTHORITY_ID', undefined, env),
+    federatedHub: bool('VAULTER_COLLAB_FEDERATED_HUB', false, env),
     instanceName: str('VAULTER_COLLAB_INSTANCE_NAME', 'vaulter-hocuspocus', env),
     quiet: bool('VAULTER_COLLAB_QUIET', true, env),
     logEnabled: bool('VAULTER_COLLAB_LOG', false, env),
@@ -608,6 +610,9 @@ export function validateConfig(conf = config) {
   }
   if (conf.strictProfile && conf.redisUrl) {
     problems.push('VAULTER_COLLAB_STRICT_PROFILE requires control-only Redis (VAULTER_COLLAB_CONTROL_REDIS_URL) or PostgreSQL control (VAULTER_COLLAB_CONTROL_POSTGRES_URL).')
+  }
+  if (conf.federatedHub && (typeof conf.authorityId !== 'string' || conf.authorityId.trim() === '')) {
+    problems.push('VAULTER_COLLAB_AUTHORITY_ID is required when VAULTER_COLLAB_FEDERATED_HUB is enabled.')
   }
   if (typeof conf.extraExtensionsError === 'string' && conf.extraExtensionsError !== '') {
     problems.push(conf.extraExtensionsError)

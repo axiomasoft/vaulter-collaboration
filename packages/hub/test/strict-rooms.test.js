@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as Y from 'yjs'
-import { createStrictRooms } from '../src/strict-rooms.js'
+import { createStrictRooms, roomKey } from '../src/strict-rooms.js'
 
 // The lease side of a strict room: a room opens through a busy owner until the lease frees up, never
 // keeps a lease it could not finish opening, tells the room only about failures that end its lease,
@@ -189,4 +189,63 @@ test('a late release cannot reuse the successor identity on the same worker', as
   assert.notEqual(renewals[0].owner_id, acquires.at(-1).owner_id)
   assert.equal(owner, acquires.at(-1).owner_id)
   await next.poll()
+})
+
+test('federated room keys isolate identical document_id and generation across tenants, drives, and authorities', async (t) => {
+  const keyLocal = roomKey({ authorityId: 'local', tenantId: null, driveId: 'd1', documentId: DOCUMENT, generation: GENERATION })
+  const keyCrm = roomKey({ authorityId: 'crm', tenantId: 'tenant-1', driveId: 'd1', documentId: DOCUMENT, generation: GENERATION })
+  const keyOtherTenant = roomKey({ authorityId: 'crm', tenantId: 'tenant-2', driveId: 'd1', documentId: DOCUMENT, generation: GENERATION })
+  assert.equal(new Set([keyLocal, keyCrm, keyOtherTenant]).size, 3)
+
+  const docs = []
+  const leases = new Map()
+  const rooms = createStrictRooms({
+    enabled: true,
+    conf: { maxDocumentBytes: 1 << 20, federatedHub: true, authorityId: 'auth-1' },
+    log: { warn: () => {} },
+    backend: {
+      acquireOwnership: async (request) => {
+        if (request.include_log) {
+          const fence = (leases.get(request.owner_id) ?? leases.size + 1)
+          leases.set(request.owner_id, fence)
+          return { owner_fence: fence, log: journal() }
+        }
+        return { owner_fence: leases.get(request.owner_id), server_client_id: 2 }
+      },
+      renewOwnership: async () => {},
+      nextCommand: async () => ({ command: null, targets: [] }),
+    },
+  })
+  t.after(async () => {
+    await rooms.stop()
+    for (const doc of docs) doc.destroy()
+  })
+
+  const missing = new Y.Doc()
+  docs.push(missing)
+  await assert.rejects(
+    rooms.open({ document_id: DOCUMENT, generation: GENERATION }, missing, { onFailure: () => {} }),
+    { code: 'incomplete_room_scope' },
+  )
+
+  const docA = new Y.Doc()
+  const docB = new Y.Doc()
+  docs.push(docA, docB)
+  const entryA = await rooms.open(
+    { tenantId: 'tenant-a', driveId: 'drive-1', document_id: DOCUMENT, generation: GENERATION },
+    docA,
+    { onFailure: () => {} },
+  )
+  const entryB = await rooms.open(
+    { tenantId: 'tenant-b', driveId: 'drive-1', document_id: DOCUMENT, generation: GENERATION },
+    docB,
+    { onFailure: () => {} },
+  )
+  assert.notEqual(entryA.owner, entryB.owner)
+  assert.notEqual(entryA.fence, entryB.fence)
+  assert.equal(rooms.lifecycle().live, 2)
+
+  await rooms.close(entryA)
+  assert.equal(rooms.lifecycle().live, 1)
+  await entryB.poll()
 })
