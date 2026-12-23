@@ -66,15 +66,19 @@ async function sampleHub(pid) {
   const response = await fetch(management + '/metrics')
   if (!response.ok) throw new Error('Metrics unavailable')
   const rows = (await response.text()).split('\n')
-  function read(name) {
+  function read(name, optional = false) {
     const row = rows.find(line => line.startsWith(name + ' '))
-    if (!row) throw new Error('Missing metric ' + name)
+    if (!row) {
+      if (optional) return null
+      throw new Error('Missing metric ' + name)
+    }
     return Number(row.split(' ')[1])
   }
   return {
     rooms: read('collab_active_rooms'),
     connections: read('collab_active_connections'),
     queue: read('collab_pending_updates') + read('collab_sequencer_queue_depth'),
+    activeTimers: read('collab_active_timers', true),
     rssBytes: await readRssBytes(pid),
   }
 }

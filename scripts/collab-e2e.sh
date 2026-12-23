@@ -43,15 +43,33 @@ mkdir -p "$(dirname "$log")"
 jwt_key="e2e-collab-jwt-key-$(date +%s)-at-least-32-bytes"
 webhook_secret="e2e-collab-webhook-secret-$(date +%s)"
 
+db_connection="${DB_CONNECTION:-pgsql}"
+db_host="${DB_HOST:-127.0.0.1}"
+db_port="${DB_PORT:-5432}"
+db_username="${DB_USERNAME:-postgres}"
+db_password="${DB_PASSWORD:-}"
+standard_db="${DB_DATABASE:-vaulter_e2e_test}"
+strict_db="${VAULTER_E2E_STRICT_DB_DATABASE:-${standard_db}_strict}"
+
+if [[ "$db_connection" != "pgsql" ]]; then
+    echo "collab-e2e: DB_CONNECTION must be pgsql (got '$db_connection')" | tee -a "$log" >&2
+    exit 1
+fi
+
+if [[ "$standard_db" == "$strict_db" ]]; then
+    echo "collab-e2e: standard and strict databases must be distinct (got '$standard_db')" | tee -a "$log" >&2
+    exit 1
+fi
+
 ln -s "$root/vendor" "$work/vendor"
 cp -R "$root/vendor/orchestra/testbench-core/laravel" "$work/laravel"
 rm -f "$work/laravel/bootstrap/cache/"*.php "$work/laravel/bootstrap/cache/"testbench.yaml*
-touch "$work/database.sqlite"
 
 write_testbench_yaml() {
     local strict_flag="$1"
     local mode="$2"
     local ws_port="$3"
+    local db_name="$4"
     cat > "$work/testbench.yaml" <<YAML
 laravel: ${work}/laravel
 providers:
@@ -65,8 +83,12 @@ env:
   - APP_KEY="base64:lRknxO3IznrZODHVPvLNKylvYP19ch+EXZ8dM+i3OlY="
   - APP_ENV="local"
   - APP_URL="http://127.0.0.1:${port}"
-  - DB_CONNECTION="sqlite"
-  - DB_DATABASE="${work}/database.sqlite"
+  - DB_CONNECTION="${db_connection}"
+  - DB_HOST="${db_host}"
+  - DB_PORT="${db_port}"
+  - DB_DATABASE="${db_name}"
+  - DB_USERNAME="${db_username}"
+  - DB_PASSWORD="${db_password}"
   - CACHE_STORE="file"
   - VAULTER_COLLAB_DRIVER="hocuspocus"
   - VAULTER_COLLAB_MODE="${mode}"
@@ -80,8 +102,12 @@ YAML
 APP_KEY=base64:lRknxO3IznrZODHVPvLNKylvYP19ch+EXZ8dM+i3OlY=
 APP_ENV=local
 APP_URL=http://127.0.0.1:${port}
-DB_CONNECTION=sqlite
-DB_DATABASE=${work}/database.sqlite
+DB_CONNECTION=${db_connection}
+DB_HOST=${db_host}
+DB_PORT=${db_port}
+DB_DATABASE=${db_name}
+DB_USERNAME=${db_username}
+DB_PASSWORD=${db_password}
 CACHE_STORE=file
 VAULTER_COLLAB_DRIVER=hocuspocus
 VAULTER_COLLAB_MODE=${mode}
@@ -91,6 +117,20 @@ VAULTER_COLLAB_JWT_KEYS=e2e:${jwt_key}
 VAULTER_COLLAB_JWT_ACTIVE_KID=e2e
 VAULTER_COLLAB_WEBHOOK_SECRET=${webhook_secret}
 ENV
+}
+
+verify_db() {
+    local expected_db="$1"
+    testbench tinker --execute="
+        \$conn = Illuminate\\Support\\Facades\\DB::connection();
+        \$driver = \$conn->getDriverName();
+        \$name = \$conn->getDatabaseName();
+        if (\$driver !== 'pgsql' || \$name !== '${expected_db}') {
+            fwrite(STDERR, \"collab-e2e: expected pgsql/${expected_db}, got {\$driver}/{\$name}\n\");
+            exit(1);
+        }
+        echo \"collab-e2e: verified {\$driver}/{\$name}\n\";
+    " 2>&1 | tee -a "$log"
 }
 
 testbench() {
@@ -118,8 +158,9 @@ stop_pids() {
 }
 
 # ── Phase 1: Standard profile (restore-epoch.e2e.js + standard Playwright) ─────────────
-write_testbench_yaml "false" "buffered" "$hub_port"
-echo "== phase 1 migrate ($work/database.sqlite)" | tee -a "$log"
+write_testbench_yaml "false" "buffered" "$hub_port" "$standard_db"
+verify_db "$standard_db"
+echo "== phase 1 migrate (${db_connection}/${standard_db})" | tee -a "$log"
 testbench migrate:fresh --force >>"$log" 2>&1
 
 echo "== phase 1 testbench serve :$port" | tee -a "$log"
@@ -175,8 +216,9 @@ stop_pids
 
 # ── Phase 2: Strict profile (command-crash.e2e.js + strict 11 variants) ───────────────
 rm -f "$work/laravel/.env" "$work/laravel/bootstrap/cache/"*.php "$work/laravel/bootstrap/cache/"testbench.yaml*
-write_testbench_yaml "true" "durable" "$strict_hub_port"
-echo "== phase 2 migrate ($work/database.sqlite)" | tee -a "$log"
+write_testbench_yaml "true" "durable" "$strict_hub_port" "$strict_db"
+verify_db "$strict_db"
+echo "== phase 2 migrate (${db_connection}/${strict_db})" | tee -a "$log"
 testbench migrate:fresh --force >>"$log" 2>&1
 
 echo "== phase 2 strict testbench serve :$port" | tee -a "$log"

@@ -247,6 +247,12 @@ export function createHubMetrics() {
 
     registry.gauge('collab_active_rooms', 'Rooms loaded on this hub.', { collect: () => rooms().rooms })
     registry.gauge('collab_active_connections', 'WebSocket connections of the rooms on this hub.', { collect: () => rooms().connections })
+    registry.gauge('collab_active_timers', 'Active Node.js Timeout/Immediate handles reported by the runtime (0 if unavailable).', {
+      collect: () => {
+        if (typeof process.getActiveResourcesInfo !== 'function') return 0
+        return process.getActiveResourcesInfo().filter((name) => name === 'Timeout' || name === 'Immediate').length
+      },
+    })
     registry.gauge('collab_heap_bytes_per_room', 'Average V8 heap bytes per active room on this hub (0 when empty).', {
       collect: () => {
         const active = rooms().rooms

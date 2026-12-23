@@ -48,16 +48,19 @@ test('scenario 10: SIGTERM during typing — readiness falls at once, health sta
   await eventually(() => client.acks.size >= 5, 'five acknowledged edits before the signal', 30000, 50)
   assert.equal(await probe(stand.managementA, '/readyz'), 200, 'the hub is ready before SIGTERM')
 
+  const signalledMono = performance.now()
   await signal(stand, 'SIGTERM', 'hub-a')
   const signalledAt = Date.now()
 
   // The drain boundary: the first 503 of /readyz.
   let boundaryAt = null
+  let boundaryMono = null
   while (boundaryAt === null && Date.now() - signalledAt < 5000) {
     const status = await probe(stand.managementA, '/readyz')
 
     if (status === 503) {
       boundaryAt = Date.now()
+      boundaryMono = performance.now()
     } else if (status === null) {
       break
     } else {
@@ -65,7 +68,8 @@ test('scenario 10: SIGTERM during typing — readiness falls at once, health sta
     }
   }
   assert.notEqual(boundaryAt, null, '/readyz answers 503 while the hub drains')
-  assert.ok(boundaryAt - signalledAt <= READYZ_DROP_MS, `readiness fell within ${READYZ_DROP_MS} ms (${boundaryAt - signalledAt} ms)`)
+  const readyzDropMs = Math.round(boundaryMono - signalledMono)
+  assert.ok(readyzDropMs <= READYZ_DROP_MS, `readiness fell within ${READYZ_DROP_MS} ms (${readyzDropMs} ms)`)
   const sentBeforeBoundary = entries.length
 
   // Health is observable during the drain: every answer of /livez is a 200, and the connection is told that writes stopped.
