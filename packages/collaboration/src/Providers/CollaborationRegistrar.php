@@ -19,6 +19,7 @@ use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
 use Vaulter\Collaboration\Drain\BackoffDrainWaiter;
 use Vaulter\Collaboration\Drain\DrainWaiter;
+use Vaulter\Collaboration\FirstPartyYjsTypeRegistry;
 use Vaulter\Collaboration\HostUserResolver as DefaultHostUserResolver;
 use Vaulter\Collaboration\Revocation\ControlConsumer;
 use Vaulter\Collaboration\Revocation\ControlTransport;
@@ -68,6 +69,10 @@ final class CollaborationRegistrar implements ModuleBindings
             'http' => $app->make(HttpControlTransport::class),
             default => new NoControlTransport,
         });
+
+        $app->scopedIf(FirstPartyYjsTypeRegistry::class, static fn (Container $app): FirstPartyYjsTypeRegistry => new FirstPartyYjsTypeRegistry(
+            container: $app,
+        ));
     }
 
     public function boot(Application $app): void

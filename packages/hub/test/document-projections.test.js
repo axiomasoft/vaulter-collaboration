@@ -192,3 +192,102 @@ test('rejected seed and project promises are contained without logging private e
   assert.equal(child.stderr, '')
   assert.equal(child.stdout.trim(), 'healthy')
 })
+
+test('first-party Office codecs (vaulter/slides, vaulter/board, vaulter/html) seed, validate, and compact end-to-end while vaulter/unknown stays rejected', async (t) => {
+  const { createJsonMapProjection, registerDocumentProjection, registeredDocumentProjections } = await import('@vaulter/collaboration-hub')
+  const registry = registryFor()
+
+  assert.ok(registeredDocumentProjections().some((entry) => entry.documentType === 'vaulter/slides'))
+  assert.ok(registeredDocumentProjections().some((entry) => entry.documentType === 'vaulter/board'))
+  assert.ok(registeredDocumentProjections().some((entry) => entry.documentType === 'vaulter/html'))
+
+  const fixtures = [
+    ['vaulter/slides', 'slides', { deckTitle: 'Q4 Review', slides: [{ id: 's1', title: 'Intro' }] }],
+    ['vaulter/board', 'board', { viewport: { x: 0, y: 0, zoom: 1 }, nodes: [{ id: 'n1', label: 'Start' }] }],
+    ['vaulter/html', 'html', { source: '<section><h1>Title</h1></section>', mode: 'html' }],
+  ]
+
+  for (const [type, rootName, snapshot] of fixtures) {
+    const officeBinding = { type, profile: 'strict', schema_version: 1, state_format: 'yjs-update-v2' }
+    const projection = registry.resolve(officeBinding)
+    assert.equal(projection.documentType, type)
+    assert.throws(() => registry.resolve({ ...officeBinding, profile: 'standard' }), { code: 'unknown_type' })
+    assert.throws(() => registry.resolve({ ...officeBinding, state_format: 'yjs-update-v1' }), { code: 'unknown_type' })
+    assert.throws(() => registry.resolve({ ...officeBinding, schema_version: 2 }), { code: 'unknown_type' })
+
+    const seed = buildSeed({ ...officeBinding, content: snapshot }, 11)
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, seed)
+    assert.deepEqual(projectHost(projection, doc), snapshot)
+
+    const room = new Y.Doc()
+    const base = {
+      ...officeBinding, generation: 1, checkpoint: null, checkpoint_seq: 0, head_seq: 1,
+      tail: [journalRecord(1, { bytes: seed, sha256: sha256Hex(seed) })],
+    }
+    const seq = createRoomSequencer({
+      generation: 1, room, projection: () => projection, type, load: async () => base,
+      append: async () => ({ seq: 2 }),
+    })
+    t.after(() => { seq.close(); room.destroy(); doc.destroy() })
+    await seq.catchUp()
+
+    // Foreign root and prototype-pollution keys are refused before append.
+    await assert.rejects(seq.submitUpdate(update((d) => d.getMap('foreign').set('x', 1))), { code: 'invalid_update' })
+    await assert.rejects(seq.submitUpdate(update((d) => d.getMap(rootName).set('__proto__', { polluted: true }))), { code: 'invalid_update' })
+    await assert.rejects(seq.submitUpdate(update((d) => d.getArray(rootName).push([1]))), { code: 'invalid_update' })
+
+    // Compaction produces a faithful JSON projection and V2 checkpoint.
+    const compacted = compactLease({
+      ...base, document: '42', protocol: 'yjs', lease_token: 'office-lease', checkpoint_version: 1,
+    })
+    assert.deepEqual(compacted.content, snapshot)
+    assert.equal(compacted.stateFormat, 'yjs-update-v2')
+  }
+
+  // Unregistered vaulter/* types remain rejected.
+  for (const unknown of ['vaulter/unknown', 'vaulter/other', 'vaulter/spreadsheet']) {
+    assert.throws(
+      () => registry.resolve({ type: unknown, profile: 'strict', schema_version: 1, state_format: 'yjs-update-v2' }),
+      { code: 'unknown_type' },
+    )
+  }
+
+  // Built-in TipTap schemas cannot be shadowed via registerDocumentProjection.
+  const dummyCodec = createJsonMapProjection({ documentType: 'vaulter/html-source', rootName: 'source' })
+  assert.throws(() => registerDocumentProjection('vaulter/rich-text', dummyCodec), TypeError)
+  assert.throws(() => registerDocumentProjection('vaulter/markdown', dummyCodec), TypeError)
+  assert.throws(() => registerDocumentProjection('vaulter/slides', dummyCodec), /Duplicate/)
+
+  // Dynamic pluggable registration works end-to-end and cleanly disposes.
+  const dispose = registerDocumentProjection('vaulter/html-source', {
+    schemaVersion: 1,
+    stateFormat: 'yjs-update-v2',
+    seed: dummyCodec.seed,
+    project: dummyCodec.project,
+  })
+  t.after(() => dispose())
+
+  const dynamicRegistry = registryFor()
+  const dynamicBinding = { type: 'vaulter/html-source', profile: 'strict', schema_version: 1, state_format: 'yjs-update-v2' }
+  const dynamicSeed = buildSeed({ ...dynamicBinding, content: { body: '<p>Hello</p>' } }, 17)
+  const dynamicCompacted = compactLease({
+    ...dynamicBinding,
+    document: '99',
+    generation: 0,
+    protocol: 'yjs',
+    lease_token: 'dyn',
+    checkpoint_version: 1,
+    checkpoint: null,
+    checkpoint_seq: 0,
+    head_seq: 1,
+    tail: [journalRecord(1, { bytes: dynamicSeed, sha256: sha256Hex(dynamicSeed) })],
+  })
+  assert.deepEqual(dynamicCompacted.content, { body: '<p>Hello</p>' })
+  assert.equal(dynamicRegistry.hasType('vaulter/html-source'), true)
+
+  assert.equal(dispose(), true)
+  assert.equal(dispose(), false)
+  assert.throws(() => registryFor().resolve(dynamicBinding), { code: 'unknown_type' })
+})
+

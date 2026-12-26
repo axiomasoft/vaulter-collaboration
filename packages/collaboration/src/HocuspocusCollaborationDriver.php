@@ -17,7 +17,12 @@ use Vaulter\Documents\Data\Collaboration\CollaborationSession;
 #[Internal]
 final readonly class HocuspocusCollaborationDriver implements CollaborationProtocolDriver
 {
-    public function __construct(private CollaborationOptions $config, private RoomTokens $tokens, private DocumentsOptions $documents) {}
+    public function __construct(
+        private CollaborationOptions $config,
+        private RoomTokens $tokens,
+        private DocumentsOptions $documents,
+        private FirstPartyYjsTypeRegistry $firstPartyTypes,
+    ) {}
 
     public function protocol(): string
     {
@@ -34,7 +39,8 @@ final readonly class HocuspocusCollaborationDriver implements CollaborationProto
         return in_array($stateFormat, ['yjs-update-v1', 'yjs-update-v2'], true) && match ($documentType) {
             'vaulter/rich-text' => $schemaVersion === 1 || ($schemaVersion === 2 && $this->documents->tiptap->blockIds),
             'vaulter/markdown' => $schemaVersion === 1,
-            default => $this->config->supportsHostYjsDocument($documentType, $stateFormat, $schemaVersion),
+            default => $this->firstPartyTypes->supports($documentType, $stateFormat, $schemaVersion, $this->config->strictProfile())
+                || $this->config->supportsHostYjsDocument($documentType, $stateFormat, $schemaVersion),
         };
     }
 

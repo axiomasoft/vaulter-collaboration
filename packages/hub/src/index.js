@@ -4,7 +4,7 @@ import { Throttle } from '@hocuspocus/extension-throttle'
 import * as backendModule from './backend.js'
 import { config, isOriginAllowed, validateConfig } from './config.js'
 import { createControlChannel } from './control.js'
-import { registryFor } from './document-projections.js'
+import { createJsonMapProjection, registerDocumentProjection, registeredDocumentProjections, registryFor } from './document-projections.js'
 import { createLimits, isAwarenessUpdate, isSyncRequest, isWriteMessage, LIMIT } from './limits.js'
 import { createBackendStatus, createManagement, createReadiness, instrumentBackend } from './management.js'
 import { createHubMetrics, roomStats } from './metrics.js'
@@ -708,4 +708,4 @@ if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
   })
 }
 
-export { boot, buildServer, buildExtensions, onConnect, decodeTokenClaims, decodeTokenExpiry, armExpiryTimer, closeRoom, readClientProtocol }
+export { boot, buildServer, buildExtensions, createJsonMapProjection, registerDocumentProjection, registeredDocumentProjections, onConnect, decodeTokenClaims, decodeTokenExpiry, armExpiryTimer, closeRoom, readClientProtocol }
