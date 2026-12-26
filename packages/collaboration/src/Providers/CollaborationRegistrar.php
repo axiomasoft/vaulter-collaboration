@@ -15,12 +15,14 @@ use Illuminate\Support\Facades\Log;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\CollaborationSchedule;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Contracts\CommandPayloadNormalizer;
 use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
 use Vaulter\Collaboration\Drain\BackoffDrainWaiter;
 use Vaulter\Collaboration\Drain\DrainWaiter;
 use Vaulter\Collaboration\FirstPartyYjsTypeRegistry;
 use Vaulter\Collaboration\HostUserResolver as DefaultHostUserResolver;
+use Vaulter\Collaboration\Persistence\OfficeCommandPayloadNormalizer;
 use Vaulter\Collaboration\Revocation\ControlConsumer;
 use Vaulter\Collaboration\Revocation\ControlTransport;
 use Vaulter\Collaboration\Revocation\OwnerLeaseChanged;
@@ -53,17 +55,20 @@ final class CollaborationRegistrar implements ModuleBindings
         $app->tag('vaulter.config_validator.collaboration', 'vaulter.config_validators');
 
         // The host-user resolver seam: the collaboration webhook resolves the
-        // acting user by id through the host's auth user-provider. Bound to the
-        // default DefaultHostUserResolver; a host (or a test) may swap it. Purely
-        // collaboration machinery — core neither defines nor binds it.
-        $app->bind(HostUserResolver::class, DefaultHostUserResolver::class);
+        // acting user by id through the host's auth user-provider. Bound via bindIf
+        // so host-registered bindings, singletons, scoped services, instances and
+        // aliases are always preserved without container reflection.
+        $app->bindIf(HostUserResolver::class, DefaultHostUserResolver::class);
 
-        // How a drain waits for the hub's checkpoint; a test binds a fake hub here.
-        $app->bind(DrainWaiter::class, BackoffDrainWaiter::class);
+        // How a drain waits for the hub's checkpoint; a host or test may override.
+        $app->bindIf(DrainWaiter::class, BackoffDrainWaiter::class);
         $app->bind(CollaborationDiagnostics::class, CollaborationDiagnostics::class);
 
-        // How a control message reaches the hubs (control.transport); a test binds a recording transport here.
-        $app->bind(ControlTransport::class, static fn (Container $app): ControlTransport => match ($app->make(CollaborationOptions::class)->controlTransport()) {
+        // Normalizes queued command payloads before delivery to the Hub.
+        $app->bindIf(CommandPayloadNormalizer::class, OfficeCommandPayloadNormalizer::class);
+
+        // How a control message reaches the hubs (control.transport); a host or test may override.
+        $app->bindIf(ControlTransport::class, static fn (Container $app): ControlTransport => match ($app->make(CollaborationOptions::class)->controlTransport()) {
             'redis' => $app->make(RedisControlTransport::class),
             'postgres' => $app->make(PostgresListenNotifyTransport::class),
             'http' => $app->make(HttpControlTransport::class),

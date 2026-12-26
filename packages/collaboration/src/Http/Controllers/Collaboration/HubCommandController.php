@@ -12,6 +12,7 @@ use Illuminate\Validation\ValidationException;
 use JsonException;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Contracts\CommandPayloadNormalizer;
 use Vaulter\Collaboration\Exceptions\CollaborationPermissionsStaleException;
 use Vaulter\Collaboration\Exceptions\CollaborationUpdateTooLargeException;
 use Vaulter\Collaboration\HocuspocusCollaborationDriver;
@@ -43,6 +44,7 @@ final readonly class HubCommandController
         private UpdateLog $updates,
         private CollaborationOptions $options,
         private HocuspocusCollaborationDriver $driver,
+        private CommandPayloadNormalizer $commandNormalizer,
         private ?PermissionVersions $versions = null,
     ) {}
 
@@ -131,24 +133,8 @@ final readonly class HubCommandController
             $this->rooms->assertOwner($doc, $owner, $fence);
 
             $command = $this->journal->next($doc);
-            if (is_array($command) && is_array($command['intent'] ?? null) && is_array($command['intent']['preconditions'] ?? null)) {
-                foreach ($command['intent']['preconditions'] as &$condition) {
-                    if (!is_array($condition) || !is_array($condition['expected_block'] ?? null) || !is_array($condition['expected_block']['content'] ?? null)) {
-                        continue;
-                    }
-                    // Older Office intents store canonical mark signatures in the block identity.
-                    // Convert the copy sent to the Hub so the durable fingerprint still supports replay.
-                    foreach ($condition['expected_block']['content'] as &$child) {
-                        if (is_array($child) && is_string($child['marks'] ?? null)) {
-                            $child['marks'] = $child['marks'] === '' ? [] : array_map(
-                                static fn (string $mark): mixed => json_decode($mark, true, flags: JSON_THROW_ON_ERROR),
-                                explode("\n", $child['marks']),
-                            );
-                        }
-                    }
-                    unset($child);
-                }
-                unset($condition);
+            if (is_array($command)) {
+                $command = $this->commandNormalizer->normalize($command);
             }
 
             return ['command' => $command];
