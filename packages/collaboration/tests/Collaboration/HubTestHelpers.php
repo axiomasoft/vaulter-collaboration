@@ -149,7 +149,7 @@ final class HubTestHelpers
      */
     public static function headers(array $body, ?string $token, ?int $timestamp = null, ?string $secret = null): array
     {
-        $timestamp ??= time();
+        $timestamp ??= now()->getTimestamp();
         $signature = CollaborationCallResolver::signature(rawBody: (string) json_encode($body), secret: $secret ?? self::WEBHOOK_SECRET, timestamp: $timestamp);
 
         return array_filter([

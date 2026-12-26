@@ -37,9 +37,49 @@ export function isReviewId(value) {
   return typeof value === 'string' && value.trim() !== ''
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const INTEGER_KEY = /^(?:0|-?[1-9][0-9]*)$/
+const MAX_JSON_DEPTH = 64
+
 export function isRecord(value) {
   return value !== null && typeof value === 'object' &&
     [Object.prototype, null].includes(Object.getPrototypeOf(value))
+}
+
+export function isSafeJsonKey(key) {
+  return typeof key === 'string' && key.isWellFormed() && !UNSAFE_OBJECT_KEYS.has(key)
+}
+
+function isValidJsonValue(value, depth, maxDepth) {
+  if (depth > maxDepth) return false
+  if (value === null || typeof value === 'boolean' || Number.isFinite(value)) return true
+  if (typeof value === 'string') return value.isWellFormed()
+  if (Array.isArray(value)) {
+    return value.length === Object.keys(value).length
+      && value.every((item) => isValidJsonValue(item, depth + 1, maxDepth))
+  }
+  if (!isRecord(value)) return false
+  for (const key of Object.keys(value)) {
+    if (!isSafeJsonKey(key) || !isValidJsonValue(value[key], depth + 1, maxDepth)) return false
+  }
+  return true
+}
+
+/**
+ * Validates a checkpoint-compatible JSON object snapshot: non-empty plain record, no integer
+ * top-level keys (which PHP associative arrays discard), no prototype-pollution keys, valid UTF-16,
+ * finite numbers, and bounded nesting depth.
+ */
+export function validateJsonDocumentSnapshot(value, maxDepth = MAX_JSON_DEPTH) {
+  if (!isRecord(value)) return false
+  const keys = Object.keys(value)
+  if (keys.length === 0) return false
+  for (const key of keys) {
+    if (!isSafeJsonKey(key) || INTEGER_KEY.test(key) || !isValidJsonValue(value[key], 1, maxDepth)) {
+      return false
+    }
+  }
+  return true
 }
 
 const optionalId = (value) => value === null || isReviewId(value)
@@ -98,6 +138,17 @@ const TYPES = {
 }
 
 export const SUPPORTED_TYPES = Object.freeze(Object.keys(TYPES))
+
+/** First-party Vaulter Office document types backed by strict Yjs JSON-map codecs. */
+export const FIRST_PARTY_OFFICE_TYPES = Object.freeze([
+  'vaulter/slides',
+  'vaulter/board',
+  'vaulter/html',
+])
+
+export function isSupportedSchemaType(type) {
+  return Object.hasOwn(TYPES, type) || FIRST_PARTY_OFFICE_TYPES.includes(type)
+}
 
 function compileSingleExtension(spec) {
   const attrs = spec.attrs

@@ -15,11 +15,12 @@ use Vaulter\Collaboration\Exceptions\CollaborationUpdateTooLargeException;
  * The size gate of the hub's protocol 2 write routes, ahead of the signature check: a body above
  * `vaulter-collaboration.limits.request_bytes` (the append, the compaction lease and the recheck) or above the checkpoint
  * limit (a base64 state of `max_state_bytes` plus `request_bytes` for the rest) is refused by its Content-Length (413
- * collaboration_update_too_large) before anything reads it. The route parameter `checkpoint` takes the checkpoint limit;
- * `append` takes it for a request that declares the seed of an empty log (`X-Vaulter-Collab-Seed: 1`), which carries
- * the document's whole initial state — the append holds any other body to `request_bytes` once it read it. The gate
- * never reads the body to measure it: a request without a Content-Length, or with one that is not a plain decimal, is
- * refused the same way (the hub always sends one).
+ * collaboration_update_too_large) before anything reads it, and then verified against the actual raw body byte length so
+ * chunked transfer encoding or a spoofed Content-Length header cannot bypass the limit. The route parameter `checkpoint`
+ * takes the checkpoint limit; `append` takes it for a request that declares the seed of an empty log
+ * (`X-Vaulter-Collab-Seed: 1`), which carries the document's whole initial state — controllers hold any non-seed body to
+ * `request_bytes`. A request without a Content-Length, or with one that is not a plain decimal, is refused without
+ * reading the body (the hub always sends one).
  */
 #[Internal]
 final readonly class LimitHubAppend
@@ -47,6 +48,11 @@ final readonly class LimitHubAppend
         $size = (int) $declared;
         if ($size > $max) {
             throw new CollaborationUpdateTooLargeException($size, $max);
+        }
+
+        $actual = strlen($request->getContent());
+        if ($actual > $max) {
+            throw new CollaborationUpdateTooLargeException($actual, $max);
         }
 
         /** @var Response $response */

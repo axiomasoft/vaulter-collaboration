@@ -1,50 +1,47 @@
 {
     "name": "axiomasoft/vaulter-collaboration",
-    "description": "Real-time collaboration for Vaulter — Hocuspocus/Yjs document rooms, signed room tokens and the hub endpoints over the vaulter-documents module.",
+    "description": "Vaulter Collaboration — real-time Yjs collaboration log, hub verification, and revocation transport for Vaulter.",
     "type": "library",
     "license": "proprietary",
+    "homepage": "https://github.com/axiomasoft/vaulter-collaboration",
+    "support": {
+        "issues": "https://github.com/axiomasoft/vaulter-collaboration/issues",
+        "source": "https://github.com/axiomasoft/vaulter-collaboration"
+    },
     "keywords": [
+        "vaulter",
         "laravel",
         "collaboration",
         "yjs",
         "hocuspocus",
-        "real-time",
-        "vaulter"
+        "realtime"
     ],
-    "homepage": "https://github.com/axiomasoft/vaulter-collaboration",
     "authors": [
         {
             "name": "Dmitry Vostrikov",
             "email": "dv.vostrikov@gmail.com"
         }
     ],
-    "support": {
-        "issues": "https://github.com/axiomasoft/vaulter-collaboration/issues",
-        "source": "https://github.com/axiomasoft/vaulter-collaboration"
-    },
     "require": {
+        "php": ">=8.5 <8.7",
         "axiomasoft/packman": "^0.1",
         "axiomasoft/packman-plugins": "^0.1",
-        "axiomasoft/packman-schema": "^0.1",
         "axiomasoft/vaulter-core": "^1.0",
         "axiomasoft/vaulter-documents": "^1.0",
         "axiomasoft/vaulter-drive": "^1.0",
         "firebase/php-jwt": "^7.0",
-        "open-telemetry/sdk": "^1.16.1",
-        "php": ">=8.5 <8.7"
+        "illuminate/support": "^13.0"
     },
     "require-dev": {
-        "opis/json-schema": "^2.4",
-        "symfony/yaml": "^8.0",
-        "axiomasoft/vaulter-media": "^1.0",
-        "larastan/larastan": "^3.15.0",
-        "laravel/pint": "^1.32",
+        "larastan/larastan": "^3.15",
+        "laravel/pint": "^1.29",
+        "laravel/sanctum": "^4.3",
         "orchestra/testbench": "^11.3",
         "pestphp/pest": "^5.2",
-        "pestphp/pest-plugin-type-coverage": "^5.1",
         "phpstan/phpstan": "^2.3",
-        "spaze/phpstan-disallowed-calls": "^4.15.1",
-        "laravel/sanctum": "^4.0"
+        "phpstan/phpstan-strict-rules": "^2.0",
+        "rector/rector": "^2.3",
+        "spatie/phpstan-disallowed-calls": "^4.9"
     },
     "autoload": {
         "psr-4": {
@@ -57,19 +54,13 @@
         }
     },
     "extra": {
-        "laravel": {
-            "providers": [
-                "Vaulter\\Collaboration\\VaulterCollaborationServiceProvider"
-            ]
-        },
-        "branch-alias": {
-            "dev-main": "1.0.x-dev"
-        },
         "packman": {
             "schema-version": 1,
-            "package-type": "addon",
+            "package-type": "capability",
             "stability": "stable",
+            "error-prefix": "collaboration",
             "owns": [
+                "Actions",
                 "Configuration",
                 "Console",
                 "Contracts",
@@ -85,66 +76,29 @@
                 "Providers",
                 "Revocation",
                 "Schema",
-                "Security",
                 "Testing"
-            ],
-            "error-prefix": "collaboration"
-        }
-    },
-    "repositories": [
-        {
-            "type": "path",
-            "url": "../../../vaulter/packages/core",
-            "options": {
-                "symlink": true,
-                "versions": {
-                    "axiomasoft/vaulter-core": "1.0.x-dev"
-                }
-            }
+            ]
         },
-        {
-            "type": "path",
-            "url": "../../../vaulter/packages/media",
-            "options": {
-                "symlink": true,
-                "versions": {
-                    "axiomasoft/vaulter-media": "1.0.x-dev"
-                }
-            }
+        "laravel": {
+            "providers": [
+                "Vaulter\\Collaboration\\VaulterCollaborationServiceProvider"
+            ]
         },
-        {
-            "type": "path",
-            "url": "../../../vaulter/packages/drive",
-            "options": {
-                "symlink": true,
-                "versions": {
-                    "axiomasoft/vaulter-drive": "1.0.x-dev"
-                }
-            }
-        },
-        {
-            "type": "path",
-            "url": "../../../vaulter/packages/documents",
-            "options": {
-                "symlink": true,
-                "versions": {
-                    "axiomasoft/vaulter-documents": "1.0.x-dev"
-                }
-            }
-        }
-    ],
-    "minimum-stability": "dev",
-    "prefer-stable": true,
-    "config": {
-        "allow-plugins": {
-            "pestphp/pest-plugin": true
+        "branch-alias": {
+            "dev-main": "1.0.x-dev"
         }
     },
     "scripts": {
         "test": "@composer --working-dir=../.. test",
-        "test:types": "vendor/bin/pest --type-coverage --min=100",
-        "lint": "vendor/bin/pint",
-        "lint:check": "vendor/bin/pint --test",
-        "analyse": "vendor/bin/phpstan analyse --memory-limit=512M"
-    }
+        "lint": "@composer --working-dir=../.. lint",
+        "lint:check": "@composer --working-dir=../.. lint:check",
+        "analyse": "@composer --working-dir=../.. analyse"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "prefer-stable": true
 }

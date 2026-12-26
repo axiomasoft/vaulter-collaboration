@@ -152,9 +152,10 @@ export function parseControlMessage(raw) {
     return { ok: false, reason: 'node_id' }
   }
 
-  if (message.type === 'revoke_subject'
-    && (typeof message.subject_id !== 'string' || message.subject_id.length < 1 || message.subject_id.length > 191
-      || typeof message.subject_type !== 'string' || message.subject_type.length < 1 || message.subject_type.length > 64)) {
+  const hasSubject = message.subject_id !== undefined || message.subject_type !== undefined
+  const validSubject = typeof message.subject_id === 'string' && message.subject_id.length >= 1 && message.subject_id.length <= 191
+    && typeof message.subject_type === 'string' && message.subject_type.length >= 1 && message.subject_type.length <= 64
+  if ((message.type === 'revoke_subject' || hasSubject) && !validSubject) {
     return { ok: false, reason: 'subject' }
   }
 
@@ -167,9 +168,8 @@ export function parseControlMessage(raw) {
       permissions_version: pv ?? null,
       at: typeof message.at === 'string' ? message.at : null,
       ...(typeof nodeId === 'string' && nodeId !== '' ? { node_id: nodeId } : {}),
-      ...(message.type === 'revoke_subject' ? {
-        type: message.type, subject_id: message.subject_id, subject_type: message.subject_type,
-      } : {}),
+      ...(message.type === 'revoke_subject' ? { type: message.type } : {}),
+      ...(validSubject ? { subject_id: message.subject_id, subject_type: message.subject_type } : {}),
     },
   }
 }
