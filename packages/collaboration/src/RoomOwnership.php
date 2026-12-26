@@ -43,6 +43,10 @@ final readonly class RoomOwnership
     /** Rows per multi-row insertOrIgnore batch while holding the room lock. */
     private const int HISTORICAL_INSERT_CHUNK_SIZE = 500;
 
+    /** Maximum random client-ID collision retries when binding a browser session. */
+    #[Internal]
+    public const int MAX_BROWSER_BIND_ATTEMPTS = 64;
+
     #[Internal]
     public function __construct(
         private DocumentTypeRegistry $types,
@@ -107,7 +111,7 @@ final readonly class RoomOwnership
             return $head;
         }
 
-        $newHead = $this->setOwner($document, $ownerId, $head->ownerFence + 1, $now->addSeconds(15));
+        $newHead = $this->setOwner($document, $ownerId, $head->ownerFence + 1, $now->addSeconds($this->config->ownerLeaseTtl()));
         if ($head->ownerFence > 0) {
             $event = new OwnerLeaseChanged($this->config->room($document->driveId, $document->nodeId, $document->generation), $head->ownerFence);
             $this->database->afterCommit(function () use ($event): void {
@@ -123,7 +127,7 @@ final readonly class RoomOwnership
     {
         $this->assertOwner($document, $ownerId, $fence);
 
-        return $this->setOwner($document, $ownerId, $fence, $this->log->leaseClock()->addSeconds(15));
+        return $this->setOwner($document, $ownerId, $fence, $this->log->leaseClock()->addSeconds($this->config->ownerLeaseTtl()));
     }
 
     #[Internal]
@@ -191,9 +195,18 @@ final readonly class RoomOwnership
 
             return LogTables::int($row->client_id);
         }
-        do {
-            $id = random_int(0x80000000, 0xFFFFFFFF);
-        } while ($this->clientIds($document)->where('client_id', $id)->exists());
+        $id = null;
+        for ($attempt = 0; $attempt < self::MAX_BROWSER_BIND_ATTEMPTS; $attempt++) {
+            $candidate = random_int(0x80000000, 0xFFFFFFFF);
+            if (!$this->clientIds($document)->where('client_id', $candidate)->exists()) {
+                $id = $candidate;
+
+                break;
+            }
+        }
+        if ($id === null) {
+            throw new RoomWriteConflict('client_ids_exhausted');
+        }
         $this->insertClientId($document, $id, $tenant, 'browser', $subject, $session);
 
         return $id;

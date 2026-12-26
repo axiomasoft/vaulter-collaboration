@@ -4,13 +4,19 @@ declare(strict_types=1);
 
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Vaulter\Collaboration\Http\Controllers\Collaboration\HubCompactionLeaseController;
 use Vaulter\Collaboration\Persistence\CompactionLease;
 use Vaulter\Collaboration\Persistence\CompactionLeases;
 use Vaulter\Collaboration\Persistence\LogTables;
+use Vaulter\Collaboration\Persistence\UpdateEnvelope;
+use Vaulter\Collaboration\Persistence\UpdateLog;
+use Vaulter\Collaboration\RoomOwnership;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
 use Vaulter\Collaboration\Tests\Support\Compaction;
 use Vaulter\Configuration\DatabaseOptions;
+use Vaulter\Database\VaulterDatabase;
+use Vaulter\Documents\State\CollaborativeState;
 use Vaulter\Documents\State\PendingMarker;
 use Vaulter\Drive\Models\Node;
 
@@ -304,4 +310,46 @@ it('refuses a checkpoint body above the checkpoint limit by its Content-Length',
         ->assertStatus(413)
         ->assertJsonPath('code', 'collaboration_update_too_large');
     expect(app(LogTables::class)->table('collaboration_heads')->count())->toBe(0);
+});
+
+it('honors configured strict_trigger_* compaction thresholds for strict-profile rooms', function (): void {
+    config()->set('vaulter-collaboration.strict_profile', true);
+    config()->set('vaulter-collaboration.compaction.strict_trigger_updates', 2);
+    config()->set('vaulter-collaboration.compaction.strict_trigger_bytes', 1024);
+    config()->set('vaulter-collaboration.compaction.strict_trigger_age', 30);
+
+    $db = app(VaulterDatabase::class);
+    $db->write(fn () => Hub::aggregate($this->node)->forceFill(['write_mode' => 'journal'])->save());
+    $owner = (string) Str::uuid();
+    $db->transaction(function () use ($owner): void {
+        $locked = app(CollaborativeState::class)->lock($this->node->getKey());
+        $rooms = app(RoomOwnership::class);
+        $rooms->selectProfile($locked, strict: true);
+        $rooms->acquire($locked, $owner);
+    });
+
+    $aggregate = Hub::aggregate($this->node);
+    $seed = new UpdateEnvelope(
+        $aggregate->collab_epoch,
+        (string) Str::uuid(),
+        'seed',
+        hash('sha256', 'seed'),
+        'server',
+        $aggregate->state_version,
+    );
+    app(UpdateLog::class)->appendFenced($this->node->getKey(), $seed, $owner, 1, 0, static fn (): null => null);
+
+    // 1 update is below strict_trigger_updates=2 and strict_trigger_bytes=1024.
+    expect(leasedNodes())->toBe([]);
+
+    // 2nd update crosses configured strict_trigger_updates=2 (well below the old hardcoded 200).
+    $second = new UpdateEnvelope(
+        $aggregate->collab_epoch,
+        (string) Str::uuid(),
+        'edit',
+        hash('sha256', 'edit'),
+        'server',
+    );
+    app(UpdateLog::class)->appendFenced($this->node->getKey(), $second, $owner, 1, 1, static fn (): null => null);
+    expect(leasedNodes())->toBe([(string) $this->node->getKey()]);
 });

@@ -28,8 +28,25 @@ it('reads the shipped defaults of the vaulter-collaboration root', function (): 
         ->and($config->controlHttpUrls())->toBe([])
         ->and($config->controlHttpTimeout())->toBe(2)
         ->and($config->hubTimestampTolerance())->toBe(300)
+        ->and($config->ownerLeaseTtl())->toBe(15)
+        ->and($config->strictCompactionTriggerUpdates())->toBe(200)
+        ->and($config->strictCompactionTriggerBytes())->toBe(262144)
+        ->and($config->strictCompactionTriggerAge())->toBe(60)
         ->and($config->maxStateBytes())->toBe(16777216)
         ->and($config->channelPrefix())->toBe('vaulter.documents');
+
+    $custom = config_of([
+        'hub' => ['owner_lease_ttl' => 45],
+        'compaction' => [
+            'strict_trigger_updates' => 25,
+            'strict_trigger_bytes' => 4096,
+            'strict_trigger_age' => 12,
+        ],
+    ]);
+    expect($custom->ownerLeaseTtl())->toBe(45)
+        ->and($custom->strictCompactionTriggerUpdates())->toBe(25)
+        ->and($custom->strictCompactionTriggerBytes())->toBe(4096)
+        ->and($custom->strictCompactionTriggerAge())->toBe(12);
 });
 
 it('reads the key set, the active kid, the issuer and the webhook secret of the hub, leaving malformed entries out', function (): void {

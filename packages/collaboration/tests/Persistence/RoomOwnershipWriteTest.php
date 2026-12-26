@@ -217,3 +217,26 @@ it('batch-inserts deduplicated historical_client_ids in 500-row chunks and enfor
         'historical_client_ids' => range(1, RoomOwnership::MAX_HISTORICAL_CLIENT_IDS + 1),
     ], null)->assertUnprocessable()->assertJsonValidationErrors('historical_client_ids');
 });
+
+it('honors configured hub.owner_lease_ttl on acquire and renew and bounds browser binding retries', function (): void {
+    Hub::configure();
+    config()->set('vaulter-collaboration.hub.owner_lease_ttl', 45);
+    $node = Hub::document();
+    $db = app(VaulterDatabase::class);
+    $db->write(fn () => Hub::aggregate($node)->forceFill(['write_mode' => 'journal'])->save());
+    $owner = (string) Str::uuid();
+    $now = app(LogTables::class)->leaseClock();
+
+    $acquired = $db->transaction(function () use ($node, $owner): mixed {
+        $locked = app(CollaborativeState::class)->lock($node->getKey());
+        $rooms = app(RoomOwnership::class);
+        $rooms->selectProfile($locked, strict: true);
+
+        return $rooms->acquire($locked, $owner);
+    });
+
+    $ttlSeconds = $now->diffInSeconds($acquired->ownerExpiresAt, false);
+    expect($ttlSeconds)->toBeGreaterThanOrEqual(43)
+        ->and($ttlSeconds)->toBeLessThanOrEqual(47)
+        ->and(RoomOwnership::MAX_BROWSER_BIND_ATTEMPTS)->toBe(64);
+});

@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Carbon;
 use Illuminate\Testing\TestResponse;
+use Vaulter\Collaboration\CollaborationCallResolver;
 use Vaulter\Collaboration\Http\Support\HubProtocol;
 use Vaulter\Collaboration\Persistence\CheckpointResult;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
@@ -182,6 +184,25 @@ it('rejects a body other than the signed one, without burning the nonce of the g
 
     expect(Compaction::seqs($node))->toBe([1]);
     Hub::call('load', ['room' => Hub::room($node)], Hub::token($node))->assertJsonPath('tail.0.payload', base64_encode('original-bytes'));
+});
+
+it('verifies webhook signature timestamps against Carbon application clock deterministically', function (): void {
+    $resolver = app(CollaborationCallResolver::class);
+    $body = '{"nonce":"clock-test"}';
+    Carbon::setTestNow(Carbon::createFromTimestamp(1_700_000_000));
+    try {
+        $sig = CollaborationCallResolver::signature($body, Hub::WEBHOOK_SECRET, 1_700_000_000);
+        expect($resolver->verifyHub('1700000000', $sig, $body))->toBeTrue()
+            ->and($resolver->verifyHub('1700000000', $sig, $body))->toBeFalse();
+
+        // Advance Carbon past timestamp_tolerance (300s): fresh signature for the old timestamp is rejected.
+        Carbon::setTestNow(Carbon::createFromTimestamp(1_700_000_301));
+        $staleBody = '{"nonce":"clock-test-stale"}';
+        $staleSig = CollaborationCallResolver::signature($staleBody, Hub::WEBHOOK_SECRET, 1_700_000_000);
+        expect($resolver->verifyHub('1700000000', $staleSig, $staleBody))->toBeFalse();
+    } finally {
+        Carbon::setTestNow();
+    }
 });
 
 // ── collab/authenticate ─────────────────────────────────────────────────────────────

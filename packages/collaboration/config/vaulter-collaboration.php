@@ -26,6 +26,8 @@ return [
         // part of the exposure bound token_ttl + clock_skew. Not the tolerance of a request signature (timestamp_tolerance).
         'clock_skew' => 30,
         'timestamp_tolerance' => 300,
+        // How long a strict-room writer ownership lease stays valid before takeover (seconds).
+        'owner_lease_ttl' => 15,
     ],
     // How a change of effective permissions (drive.access.effective_permissions_changed) reaches the hubs at once:
     // `redis` publishes on the channel vaulter:collab:control of the connection below, `http` POSTs to the management
@@ -63,6 +65,9 @@ return [
         'trigger_updates' => 500,
         'trigger_bytes' => 1048576,
         'trigger_age' => 600,
+        'strict_trigger_updates' => 200,
+        'strict_trigger_bytes' => 262144,
+        'strict_trigger_age' => 60,
         'lease_ttl' => 60,
     ],
     'drain' => [
