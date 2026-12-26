@@ -170,9 +170,9 @@ it('refuses an append without a usable Content-Length with 413 before the signat
         ->assertJsonPath('meta.context.max_bytes', 1000);
 })->with(['missing' => [null], 'not a number' => ['5e3'], 'signed' => ['-1']]);
 
-it('never reads the body to measure it', function (?string $length, bool $passes): void {
+it('rejects missing, malformed or oversized Content-Length without reading the body, and rejects a spoofed Content-Length whose raw body exceeds the limit', function (?string $length, int $bodyBytes, bool $passes, int $expectedReads): void {
     config()->set('vaulter-collaboration.limits.request_bytes', 1000);
-    $request = CountingBodyRequest::create('/append', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], str_repeat('x', 5000));
+    $request = CountingBodyRequest::create('/append', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], str_repeat('x', $bodyBytes));
     $request->headers->remove('Content-Length');
     if ($length !== null) {
         $request->headers->set('Content-Length', $length);
@@ -189,19 +189,20 @@ it('never reads the body to measure it', function (?string $length, bool $passes
 
     $passes ? $gate() : expect($gate)->toThrow(CollaborationUpdateTooLargeException::class);
     expect($reached)->toBe($passes)
-        ->and($request->reads)->toBe(0);
+        ->and($request->reads)->toBe($expectedReads);
 })->with([
-    'missing' => [null, false],
-    'not a number' => ['abc', false],
-    'above the limit' => ['5000', false],
-    'within the limit' => ['1000', true],
+    'missing' => [null, 5000, false, 0],
+    'not a number' => ['abc', 5000, false, 0],
+    'above the limit' => ['5000', 5000, false, 0],
+    'spoofed Content-Length under limit with oversized body' => ['1000', 5000, false, 1],
+    'within the limit' => ['1000', 1000, true, 1],
 ]);
 
-it('sizes the append gate by the checkpoint limit for a declared seed, still without reading the body', function (?string $seed, ?string $parameter, bool $passes): void {
+it('sizes the append gate by the checkpoint limit for a declared seed and enforces actual body bytes', function (?string $seed, ?string $parameter, int $bodyBytes, bool $passes, int $expectedReads): void {
     config()->set('vaulter-collaboration.limits.request_bytes', 1000);
     // A base64 state of 3000 bytes and request_bytes on top: 5000.
     config()->set('vaulter-collaboration.max_state_bytes', 3000);
-    $request = CountingBodyRequest::create('/append', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], str_repeat('x', 4000));
+    $request = CountingBodyRequest::create('/append', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], str_repeat('x', $bodyBytes));
     $request->headers->set('Content-Length', '4000');
     if ($seed !== null) {
         $request->headers->set(LimitHubAppend::SEED_HEADER, $seed);
@@ -218,13 +219,62 @@ it('sizes the append gate by the checkpoint limit for a declared seed, still wit
 
     $passes ? $gate() : expect($gate)->toThrow(CollaborationUpdateTooLargeException::class);
     expect($reached)->toBe($passes)
-        ->and($request->reads)->toBe(0);
+        ->and($request->reads)->toBe($expectedReads);
 })->with([
-    'a declared seed' => ['1', LimitHubAppend::APPEND, true],
-    'no seed header' => [null, LimitHubAppend::APPEND, false],
-    'another header value' => ['true', LimitHubAppend::APPEND, false],
-    'a route without seeds' => ['1', null, false],
+    'a declared seed within checkpoint limit' => ['1', LimitHubAppend::APPEND, 4000, true, 1],
+    'a declared seed with spoofed length above checkpoint limit' => ['1', LimitHubAppend::APPEND, 5001, false, 1],
+    'no seed header' => [null, LimitHubAppend::APPEND, 4000, false, 0],
+    'another header value' => ['true', LimitHubAppend::APPEND, 4000, false, 0],
+    'a route without seeds' => ['1', null, 4000, false, 0],
 ]);
+
+it('enforces limits.request_bytes on non-seed commands/settle and branches/recover even with X-Vaulter-Collab-Seed: 1', function (): void {
+    config()->set('vaulter-collaboration.limits.request_bytes', 1024);
+    config()->set('vaulter-collaboration.max_state_bytes', 8192);
+
+    $settleBody = [
+        'kind' => 'commit',
+        'id' => (string) Str::uuid(),
+        'fingerprint' => hash('sha256', 'fp'),
+        'generation' => 0,
+        'owner_id' => (string) Str::uuid(),
+        'owner_fence' => 1,
+        'base_seq' => 0,
+        'updates' => [],
+        'evidence' => ['padding' => str_repeat('a', 2048)],
+        'nonce' => bin2hex(random_bytes(8)),
+    ];
+    $this->postJson(Docs::url('collaboration/hub/commands/settle'), $settleBody, [
+        ...Hub::headers($settleBody, null),
+        HubProtocol::HEADER => '2',
+        LimitHubAppend::SEED_HEADER => '1',
+    ])
+        ->assertStatus(413)
+        ->assertJsonPath('code', 'collaboration_update_too_large')
+        ->assertJsonPath('meta.context.max_bytes', 1024);
+
+    $recoverBody = [
+        'document_id' => (string) Hub::aggregate($this->node)->getKey(),
+        'generation' => 0,
+        'owner_id' => (string) Str::uuid(),
+        'owner_fence' => 1,
+        'base_seq' => 0,
+        'envelopes' => [[
+            'update_id' => (string) Str::uuid(),
+            'payload' => base64_encode(str_repeat('b', 1500)),
+            'sha256' => hash('sha256', str_repeat('b', 1500)),
+        ]],
+        'nonce' => bin2hex(random_bytes(8)),
+    ];
+    $this->postJson(Docs::url('collaboration/hub/branches/recover'), $recoverBody, [
+        ...Hub::headers($recoverBody, null),
+        HubProtocol::HEADER => '2',
+        LimitHubAppend::SEED_HEADER => '1',
+    ])
+        ->assertStatus(413)
+        ->assertJsonPath('code', 'collaboration_update_too_large')
+        ->assertJsonPath('meta.context.max_bytes', 1024);
+});
 
 /** A request that counts the reads of its body. */
 final class CountingBodyRequest extends Request

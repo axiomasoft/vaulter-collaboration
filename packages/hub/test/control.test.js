@@ -117,6 +117,28 @@ test('parseControlMessage reads the format of the backend\'s control consumer an
   assert.equal(parseControlMessage(message({ scope: 'subtree' })).message.scope, 'subtree')
   assert.equal(parseControlMessage(message({ drive_id: 'd'.repeat(191) })).ok, true, 'the longest drive id')
   assert.equal(parseControlMessage(JSON.stringify({ v: 1, type: 'wakeup', document_id: 'd'.repeat(64), generation: 0, position: 0 })).ok, true, 'the longest document id')
+  assert.deepEqual(
+    parseControlMessage(message({
+      scope: 'node',
+      node_id: '42',
+      subject_type: 'user',
+      subject_id: '7',
+      permissions_version: { drive: 2, node: 3, subject: 4, global: 1 },
+    })),
+    {
+      ok: true,
+      message: {
+        v: 1,
+        drive_id: '1',
+        scope: 'node',
+        node_id: '42',
+        subject_type: 'user',
+        subject_id: '7',
+        permissions_version: { drive: 2, node: 3, subject: 4, global: 1 },
+        at: '2026-10-18T10:00:00.000Z',
+      },
+    },
+  )
 
   for (const [raw, reason] of [
     ['{', 'not_json'],
@@ -128,6 +150,7 @@ test('parseControlMessage reads the format of the backend\'s control consumer an
     [JSON.stringify({ v: 1, type: 'wakeup', document_id: 'd'.repeat(65), generation: 0, position: 0 }), 'wakeup'],
     [message({ scope: 'tenant' }), 'scope'],
     [message({ permissions_version: -1 }), 'permissions_version'],
+    [message({ subject_id: '7' }), 'subject'],
   ]) {
     assert.deepEqual(parseControlMessage(raw), { ok: false, reason }, raw)
   }

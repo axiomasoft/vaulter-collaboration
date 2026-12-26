@@ -36,6 +36,13 @@ use Vaulter\Support\Identity;
 #[Spi(SpiKind::Call)]
 final readonly class RoomOwnership
 {
+    /** Maximum historical client IDs accepted per room ownership acquire call. */
+    #[Internal]
+    public const int MAX_HISTORICAL_CLIENT_IDS = 10_000;
+
+    /** Rows per multi-row insertOrIgnore batch while holding the room lock. */
+    private const int HISTORICAL_INSERT_CHUNK_SIZE = 500;
+
     #[Internal]
     public function __construct(
         private DocumentTypeRegistry $types,
@@ -216,9 +223,7 @@ final readonly class RoomOwnership
         if ($existing !== null && !$this->tenantMatches($existing->tenant_id, $tenant)) {
             throw new RoomWriteConflict('client_id_conflict');
         }
-        foreach ($historical as $id) {
-            $this->insertClientId($document, $id, $tenant, 'historical', null, null);
-        }
+        $this->insertHistoricalClientIds($document, $tenant, $historical);
         if ($existing !== null) {
             return LogTables::int($existing->client_id);
         }
@@ -236,6 +241,32 @@ final readonly class RoomOwnership
     private function clientIds(LockedDocumentState $document): Builder
     {
         return $this->log->rows('collaboration_client_ids', $document->documentId, $document->generation);
+    }
+
+    /** @param list<int> $historical */
+    private function insertHistoricalClientIds(LockedDocumentState $document, int|string|null $tenant, array $historical): void
+    {
+        if ($historical === []) {
+            return;
+        }
+        $documentKey = Identity::key($document->documentId);
+        $tenantKey = $this->tenantKey($tenant);
+        $table = $this->log->table('collaboration_client_ids');
+        foreach (array_chunk(array_values(array_unique($historical)), self::HISTORICAL_INSERT_CHUNK_SIZE) as $chunk) {
+            $rows = [];
+            foreach ($chunk as $id) {
+                $rows[] = [
+                    'document_id' => $documentKey,
+                    'generation' => $document->generation,
+                    'client_id' => $id,
+                    'tenant_id' => $tenantKey,
+                    'writer_kind' => 'historical',
+                    'effective_subject' => null,
+                    'session_id' => null,
+                ];
+            }
+            $table->insertOrIgnore($rows);
+        }
     }
 
     private function insertClientId(LockedDocumentState $document, int $id, int|string|null $tenant, string $kind, ?string $subject, ?string $session): void

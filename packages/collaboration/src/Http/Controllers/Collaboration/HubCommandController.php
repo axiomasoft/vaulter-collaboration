@@ -62,7 +62,18 @@ final readonly class HubCommandController
 
     private function acquire(Request $request): JsonResponse
     {
-        return $this->locked($request, function (LockedDocumentState $doc) use ($request): array {
+        $rawIds = $request->input('historical_client_ids');
+        $historicalIds = null;
+        $baseSeq = null;
+        if ($rawIds !== null) {
+            $baseSeq = $this->position($request->input('base_seq'), 'base_seq');
+            if (!is_array($rawIds) || !array_is_list($rawIds) || count($rawIds) > RoomOwnership::MAX_HISTORICAL_CLIENT_IDS) {
+                throw $this->invalid('historical_client_ids');
+            }
+            $historicalIds = array_map(fn (mixed $id): int => $this->position($id, 'historical_client_ids', min: 1, max: 0xFFFFFFFF), $rawIds);
+        }
+
+        return $this->locked($request, function (LockedDocumentState $doc) use ($request, $historicalIds, $baseSeq): array {
             $owner = $this->uuid($request->input('owner_id'), 'owner_id');
             $providedFence = $request->input('owner_fence');
             $head = $providedFence === null
@@ -73,20 +84,14 @@ final readonly class HubCommandController
                 $after = $request->input('after_seq');
                 $result['log'] = $this->snapshot($this->updates->read($doc, $after === null ? null : $this->position($after, 'after_seq')));
             }
-            $ids = $request->input('historical_client_ids');
-            if ($ids !== null) {
+            if ($historicalIds !== null) {
                 if ($doc->tenantId === null && app(TenancyOptions::class)->enabled) {
                     throw new RoomWriteConflict('invalid_tenant');
                 }
-                $base = $this->position($request->input('base_seq'), 'base_seq');
-                if ($head->headSeq !== $base) {
+                if ($head->headSeq !== $baseSeq) {
                     throw new RoomWriteConflict('base_moved');
                 }
-                if (!is_array($ids) || !array_is_list($ids) || count($ids) > 100000) {
-                    throw $this->invalid('historical_client_ids');
-                }
-                $ids = array_map(fn (mixed $id): int => $this->position($id, 'historical_client_ids', min: 1, max: 0xFFFFFFFF), $ids);
-                $result['server_client_id'] = $this->rooms->allocateServer($doc, $doc->tenantId, $owner, $ids);
+                $result['server_client_id'] = $this->rooms->allocateServer($doc, $doc->tenantId, $owner, $historicalIds);
             }
 
             return $result;
@@ -163,6 +168,7 @@ final readonly class HubCommandController
                 return $this->updates->appendFenced($doc->nodeId, $update, $owner, $fence, $base, static fn (): null => null)->ack();
             });
         }
+        $this->assertWithinRequestBytes($request);
         $id = $this->uuid($request->input('id'), 'id');
         $fingerprint = $this->hash($request->input('fingerprint'), 'fingerprint');
         $updates = $request->input('updates', []);
@@ -195,6 +201,8 @@ final readonly class HubCommandController
 
     private function recoverBranch(Request $request): JsonResponse
     {
+        $this->assertWithinRequestBytes($request);
+
         return $this->locked($request, function (LockedDocumentState $doc) use ($request): array {
             [$owner, $fence] = $this->owner($request);
             $generation = $this->position($request->input('generation'), 'generation');
@@ -209,6 +217,14 @@ final readonly class HubCommandController
 
             return $recovery->recoverLocked($doc, $head, $base, $envelopes);
         });
+    }
+
+    private function assertWithinRequestBytes(Request $request): void
+    {
+        $bodyBytes = strlen($request->getContent());
+        if ($bodyBytes > $this->options->requestBytes()) {
+            throw new CollaborationUpdateTooLargeException($bodyBytes, $this->options->requestBytes());
+        }
     }
 
     /** @param Closure(LockedDocumentState): array<string, mixed> $operation */

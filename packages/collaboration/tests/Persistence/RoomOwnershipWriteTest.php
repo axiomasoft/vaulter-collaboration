@@ -179,3 +179,41 @@ it('prunes client reservations only when their generation has retired past the c
         ->and($tables->rows('collaboration_client_ids', $id, $document->collab_epoch - 1)->count())->toBe(0)
         ->and($tables->rows('collaboration_client_ids', $id, $document->collab_epoch)->count())->toBe(1);
 });
+
+it('batch-inserts deduplicated historical_client_ids in 500-row chunks and enforces the cap on ownership/acquire', function (): void {
+    Hub::configure();
+    $node = Hub::document();
+    $owner = strictOwnerOf($node);
+    $db = app(VaulterDatabase::class);
+    $historicalInserts = 0;
+
+    $db->connection()->listen(static function (QueryExecuted $query) use (&$historicalInserts): void {
+        if (str_contains(strtolower($query->sql), 'insert') && str_contains($query->sql, 'collaboration_client_ids')) {
+            $historicalInserts++;
+        }
+    });
+
+    // 1,200 unique historical IDs plus duplicates: 3 batched historical inserts (500 + 500 + 200) + 1 server insert = 4 queries total.
+    $historical = [...range(10_001, 11_200), 10_001, 10_500, 11_200];
+    $serverId = $db->transaction(function () use ($node, $owner, $historical): int {
+        $locked = app(CollaborativeState::class)->lock($node->getKey());
+
+        return app(RoomOwnership::class)->allocateServer($locked, $locked->tenantId, $owner, $historical);
+    });
+
+    $document = Hub::aggregate($node);
+    expect($serverId)->toBe(1)
+        ->and($historicalInserts)->toBe(4)
+        ->and(app(LogTables::class)->rows('collaboration_client_ids', (string) $document->getKey(), $document->collab_epoch)
+            ->where('writer_kind', 'historical')->count())->toBe(1200);
+
+    // Exceeding RoomOwnership::MAX_HISTORICAL_CLIENT_IDS is rejected with 422 before locking.
+    Hub::callV2('ownership/acquire', [
+        'document_id' => (string) $document->getKey(),
+        'generation' => $document->collab_epoch,
+        'owner_id' => $owner,
+        'owner_fence' => 1,
+        'base_seq' => 0,
+        'historical_client_ids' => range(1, RoomOwnership::MAX_HISTORICAL_CLIENT_IDS + 1),
+    ], null)->assertUnprocessable()->assertJsonValidationErrors('historical_client_ids');
+});
