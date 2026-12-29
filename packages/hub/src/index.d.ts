@@ -18,6 +18,33 @@ export interface HostDocumentProjection {
   project(doc: Doc, context: HostProjectionContext): JsonObject
 }
 
+export interface DocumentProjectionCodec {
+  readonly schemaVersion?: number
+  readonly stateFormat?: 'yjs-update-v2'
+  seed(doc: Doc, snapshot: JsonObject): void
+  project(doc: Doc, context: HostProjectionContext): JsonObject
+}
+
+export interface JsonMapProjectionOptions {
+  readonly documentType: string
+  readonly schemaVersion?: number
+  readonly stateFormat?: 'yjs-update-v2'
+  readonly rootName?: string
+  readonly validate?: ((snapshot: JsonObject) => boolean | void) | null
+}
+
+export interface RegisterDocumentProjectionOptions {
+  readonly replace?: boolean
+}
+
+export function createJsonMapProjection(options: JsonMapProjectionOptions): HostDocumentProjection
+export function registerDocumentProjection(
+  documentType: string,
+  codec: DocumentProjectionCodec,
+  options?: RegisterDocumentProjectionOptions,
+): () => boolean
+export function registeredDocumentProjections(): readonly HostDocumentProjection[]
+
 export interface HubProjectionOptions {
   readonly documentProjections?: readonly HostDocumentProjection[]
 }

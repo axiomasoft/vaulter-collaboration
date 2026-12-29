@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Redis\Factory;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Request;
@@ -16,6 +17,7 @@ use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Persistence\LogTables;
 use Vaulter\Collaboration\Revocation\ControlConsumer;
 use Vaulter\Collaboration\Revocation\ControlTransport;
+use Vaulter\Collaboration\Revocation\PermissionVersions;
 use Vaulter\Collaboration\Revocation\Transports\HttpControlTransport;
 use Vaulter\Collaboration\Revocation\Transports\NoControlTransport;
 use Vaulter\Collaboration\Revocation\Transports\PostgresListenNotifyTransport;
@@ -38,7 +40,9 @@ use Vaulter\Drive\Enums\Events\DriveEventType;
 use Vaulter\Drive\Facades\Vaulter;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Events\Outbox\DeliveryClass;
+use Vaulter\Events\Outbox\DeliveryControl;
 use Vaulter\Events\Outbox\OutboxConsumer;
+use Vaulter\Events\Outbox\OutboxEnvelope;
 use Vaulter\Events\Outbox\OutboxStore;
 use Vaulter\Kernel;
 use Vaulter\Modules\SlotContribution;
@@ -277,4 +281,70 @@ it('refuses to post without hubs to post to', function (): void {
 
     expect(fn () => app(HttpControlTransport::class)->publish('{"v":1}'))->toThrow(RuntimeException::class, 'names no hub');
     Http::assertNothingSent();
+});
+
+it('emits full 4-tuple permissions_version and node_id on direct node EffectivePermissionsChanged events', function (): void {
+    $this->drive->access()->grant($this->node->id, new GrantInput(subject: Revocation::subject(7), role: RoleRegistry::READER));
+    Revocation::relayControl();
+
+    $nodeMessages = array_values(array_filter(
+        $this->transport->messages,
+        static fn (array $message): bool => ($message['scope'] ?? null) === 'node',
+    ));
+
+    expect($nodeMessages)->toHaveCount(1);
+    $message = $nodeMessages[0];
+    $expected = app(PermissionVersions::class)->current((string) $this->node->drive_id, $this->node->getKey())->toClaim();
+    expect($message['drive_id'])->toBe((string) $this->node->drive_id)
+        ->and($message['node_id'])->toBe((string) $this->node->id)
+        ->and($message['permissions_version'])->toBe($expected)
+        ->and($message['permissions_version']['node'])->toBeGreaterThan(0);
+});
+
+it('emits full 4-tuple permissions_version with subject metadata when EffectivePermissionsChanged carries a subject', function (): void {
+    $subject = Revocation::subject(7);
+    $this->drive->access()->grant($this->node->id, new GrantInput(subject: $subject, role: RoleRegistry::READER));
+    Revocation::relayControl();
+    $this->transport->messages = [];
+
+    $eventId = (string) Str::uuid();
+    $envelope = new OutboxEnvelope(
+        eventId: $eventId,
+        outboxSeq: 999,
+        type: DriveEventType::EffectivePermissionsChanged->value,
+        external: false,
+        tenantId: null,
+        scopeKind: OutboxEnvelope::SCOPE_DRIVE,
+        scopeId: (string) $this->node->drive_id,
+        aggregateType: null,
+        aggregateId: null,
+        sequence: null,
+        createdAt: CarbonImmutable::now(),
+        payload: [
+            'drive_id' => (string) $this->node->drive_id,
+            'data' => [
+                'scope' => 'node',
+                'node_id' => (string) $this->node->id,
+                'subject' => ['type' => $subject->type, 'id' => (string) $subject->id],
+            ],
+        ],
+    );
+
+    app(ControlConsumer::class)->consume($envelope, new DeliveryControl(
+        database: app(VaulterDatabase::class),
+        tables: app(DatabaseOptions::class),
+        eventId: $eventId,
+        consumerId: ControlConsumer::ID,
+        generation: 1,
+        continuation: null,
+    ));
+
+    expect($this->transport->messages)->toHaveCount(1);
+    $message = $this->transport->messages[0];
+    $expected = Revocation::versions($this->node, actorId: 7)->toClaim();
+    expect($message['node_id'])->toBe((string) $this->node->id)
+        ->and($message['subject_type'])->toBe($subject->type)
+        ->and($message['subject_id'])->toBe('7')
+        ->and($message['permissions_version'])->toBe($expected)
+        ->and($message['permissions_version']['subject'])->toBeGreaterThan(0);
 });

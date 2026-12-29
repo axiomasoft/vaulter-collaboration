@@ -16,12 +16,15 @@ use Packman\Extensions\Contracts\Persistence\WithSchema;
 use Packman\Extensions\Contracts\Runtime\WithDiagnostics;
 use Packman\Plugins\Contracts\Registry\ExtensionPlugin;
 use Packman\Plugins\Data\Plugin\PluginManifest;
+use Packman\Plugins\Enums\Contributions\Cardinality;
+use Packman\Plugins\Enums\Contributions\SlotKind;
 use Packman\Plugins\Laravel\PluginRegistrar;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Console\CheckpointCommand;
 use Vaulter\Collaboration\Console\DrainCommand;
 use Vaulter\Collaboration\Console\PruneGenerationsCommand;
 use Vaulter\Collaboration\Console\StatusCommand;
+use Vaulter\Collaboration\Contracts\YjsDocumentTypeExtension;
 use Vaulter\Collaboration\Doctor\CollaborationCheck;
 use Vaulter\Collaboration\Drain\HubDrainer;
 use Vaulter\Collaboration\Drain\PendingRemovalGuard;
@@ -119,6 +122,17 @@ final class CollaborationModule implements ExtensionPlugin, GuardsRemoval, WithC
     public static function removalGuard(): string
     {
         return PendingRemovalGuard::class;
+    }
+
+    /** @return array<class-string, array{kind: string, cardinality?: string}> */
+    public function definedSlots(): array
+    {
+        return [
+            YjsDocumentTypeExtension::class => [
+                'kind' => SlotKind::Handler->value,
+                'cardinality' => Cardinality::Many->value,
+            ],
+        ];
     }
 
     /** @return list<array{slot: class-string, id: string, implementation: class-string, priority?: int, key?: string|null}> */

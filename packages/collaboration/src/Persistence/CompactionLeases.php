@@ -194,14 +194,17 @@ final readonly class CompactionLeases
     private function due(Head $head, Carbon $now): bool
     {
         $strict = $head->profile === 'strict';
-        if ($head->headSeq - $head->checkpointSeq >= ($strict ? 200 : $this->config->compactionTriggerUpdates())) {
+        $updatesThreshold = $strict ? $this->config->strictCompactionTriggerUpdates() : $this->config->compactionTriggerUpdates();
+        if ($head->headSeq - $head->checkpointSeq >= $updatesThreshold) {
             return true;
         }
 
         $triggerTime = $strict ? $head->tailLatestAt : $head->tailOldestAt;
+        $bytesThreshold = $strict ? $this->config->strictCompactionTriggerBytes() : $this->config->compactionTriggerBytes();
+        $ageThreshold = $strict ? $this->config->strictCompactionTriggerAge() : $this->config->compactionTriggerAge();
 
-        return $head->tailBytes >= ($strict ? 256 * 1024 : $this->config->compactionTriggerBytes())
-            || ($triggerTime !== null && $triggerTime->lessThanOrEqualTo($now->copy()->subSeconds($strict ? 60 : $this->config->compactionTriggerAge())));
+        return $head->tailBytes >= $bytesThreshold
+            || ($triggerTime !== null && $triggerTime->lessThanOrEqualTo($now->copy()->subSeconds($ageThreshold)));
     }
 
     /**

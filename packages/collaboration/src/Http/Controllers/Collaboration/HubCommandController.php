@@ -12,6 +12,7 @@ use Illuminate\Validation\ValidationException;
 use JsonException;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Contracts\CommandPayloadNormalizer;
 use Vaulter\Collaboration\Exceptions\CollaborationPermissionsStaleException;
 use Vaulter\Collaboration\Exceptions\CollaborationUpdateTooLargeException;
 use Vaulter\Collaboration\HocuspocusCollaborationDriver;
@@ -43,6 +44,7 @@ final readonly class HubCommandController
         private UpdateLog $updates,
         private CollaborationOptions $options,
         private HocuspocusCollaborationDriver $driver,
+        private CommandPayloadNormalizer $commandNormalizer,
         private ?PermissionVersions $versions = null,
     ) {}
 
@@ -62,7 +64,18 @@ final readonly class HubCommandController
 
     private function acquire(Request $request): JsonResponse
     {
-        return $this->locked($request, function (LockedDocumentState $doc) use ($request): array {
+        $rawIds = $request->input('historical_client_ids');
+        $historicalIds = null;
+        $baseSeq = null;
+        if ($rawIds !== null) {
+            $baseSeq = $this->position($request->input('base_seq'), 'base_seq');
+            if (!is_array($rawIds) || !array_is_list($rawIds) || count($rawIds) > RoomOwnership::MAX_HISTORICAL_CLIENT_IDS) {
+                throw $this->invalid('historical_client_ids');
+            }
+            $historicalIds = array_map(fn (mixed $id): int => $this->position($id, 'historical_client_ids', min: 1, max: 0xFFFFFFFF), $rawIds);
+        }
+
+        return $this->locked($request, function (LockedDocumentState $doc) use ($request, $historicalIds, $baseSeq): array {
             $owner = $this->uuid($request->input('owner_id'), 'owner_id');
             $providedFence = $request->input('owner_fence');
             $head = $providedFence === null
@@ -73,20 +86,14 @@ final readonly class HubCommandController
                 $after = $request->input('after_seq');
                 $result['log'] = $this->snapshot($this->updates->read($doc, $after === null ? null : $this->position($after, 'after_seq')));
             }
-            $ids = $request->input('historical_client_ids');
-            if ($ids !== null) {
+            if ($historicalIds !== null) {
                 if ($doc->tenantId === null && app(TenancyOptions::class)->enabled) {
                     throw new RoomWriteConflict('invalid_tenant');
                 }
-                $base = $this->position($request->input('base_seq'), 'base_seq');
-                if ($head->headSeq !== $base) {
+                if ($head->headSeq !== $baseSeq) {
                     throw new RoomWriteConflict('base_moved');
                 }
-                if (!is_array($ids) || !array_is_list($ids) || count($ids) > 100000) {
-                    throw $this->invalid('historical_client_ids');
-                }
-                $ids = array_map(fn (mixed $id): int => $this->position($id, 'historical_client_ids', min: 1, max: 0xFFFFFFFF), $ids);
-                $result['server_client_id'] = $this->rooms->allocateServer($doc, $doc->tenantId, $owner, $ids);
+                $result['server_client_id'] = $this->rooms->allocateServer($doc, $doc->tenantId, $owner, $historicalIds);
             }
 
             return $result;
@@ -126,24 +133,8 @@ final readonly class HubCommandController
             $this->rooms->assertOwner($doc, $owner, $fence);
 
             $command = $this->journal->next($doc);
-            if (is_array($command) && is_array($command['intent'] ?? null) && is_array($command['intent']['preconditions'] ?? null)) {
-                foreach ($command['intent']['preconditions'] as &$condition) {
-                    if (!is_array($condition) || !is_array($condition['expected_block'] ?? null) || !is_array($condition['expected_block']['content'] ?? null)) {
-                        continue;
-                    }
-                    // Older Office intents store canonical mark signatures in the block identity.
-                    // Convert the copy sent to the Hub so the durable fingerprint still supports replay.
-                    foreach ($condition['expected_block']['content'] as &$child) {
-                        if (is_array($child) && is_string($child['marks'] ?? null)) {
-                            $child['marks'] = $child['marks'] === '' ? [] : array_map(
-                                static fn (string $mark): mixed => json_decode($mark, true, flags: JSON_THROW_ON_ERROR),
-                                explode("\n", $child['marks']),
-                            );
-                        }
-                    }
-                    unset($child);
-                }
-                unset($condition);
+            if (is_array($command)) {
+                $command = $this->commandNormalizer->normalize($command);
             }
 
             return ['command' => $command];
@@ -163,6 +154,7 @@ final readonly class HubCommandController
                 return $this->updates->appendFenced($doc->nodeId, $update, $owner, $fence, $base, static fn (): null => null)->ack();
             });
         }
+        $this->assertWithinRequestBytes($request);
         $id = $this->uuid($request->input('id'), 'id');
         $fingerprint = $this->hash($request->input('fingerprint'), 'fingerprint');
         $updates = $request->input('updates', []);
@@ -195,6 +187,8 @@ final readonly class HubCommandController
 
     private function recoverBranch(Request $request): JsonResponse
     {
+        $this->assertWithinRequestBytes($request);
+
         return $this->locked($request, function (LockedDocumentState $doc) use ($request): array {
             [$owner, $fence] = $this->owner($request);
             $generation = $this->position($request->input('generation'), 'generation');
@@ -209,6 +203,14 @@ final readonly class HubCommandController
 
             return $recovery->recoverLocked($doc, $head, $base, $envelopes);
         });
+    }
+
+    private function assertWithinRequestBytes(Request $request): void
+    {
+        $bodyBytes = strlen($request->getContent());
+        if ($bodyBytes > $this->options->requestBytes()) {
+            throw new CollaborationUpdateTooLargeException($bodyBytes, $this->options->requestBytes());
+        }
     }
 
     /** @param Closure(LockedDocumentState): array<string, mixed> $operation */

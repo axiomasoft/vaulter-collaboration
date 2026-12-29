@@ -52,7 +52,7 @@ final readonly class CollaborationOptions implements OptionsFactory
         if (!is_array($section)) {
             $validator->add($path.'.hub', 'must be an array');
         } else {
-            $validator->rejectUnknownKeys($section, ['url', 'jwt_keys', 'jwt_active_kid', 'issuer', 'webhook_secret', 'token_ttl', 'clock_skew', 'timestamp_tolerance'], $path.'.hub');
+            $validator->rejectUnknownKeys($section, ['url', 'jwt_keys', 'jwt_active_kid', 'issuer', 'webhook_secret', 'token_ttl', 'clock_skew', 'timestamp_tolerance', 'owner_lease_ttl'], $path.'.hub');
         }
         $section = Arr::get($config, 'control', []);
         if (!is_array($section)) {
@@ -82,7 +82,7 @@ final readonly class CollaborationOptions implements OptionsFactory
         if (!is_array($section)) {
             $validator->add($path.'.compaction', 'must be an array');
         } else {
-            $validator->rejectUnknownKeys($section, ['trigger_updates', 'trigger_bytes', 'trigger_age', 'lease_ttl'], $path.'.compaction');
+            $validator->rejectUnknownKeys($section, ['trigger_updates', 'trigger_bytes', 'trigger_age', 'strict_trigger_updates', 'strict_trigger_bytes', 'strict_trigger_age', 'lease_ttl'], $path.'.compaction');
         }
         $section = Arr::get($config, 'drain', []);
         if (!is_array($section)) {
@@ -279,6 +279,24 @@ final readonly class CollaborationOptions implements OptionsFactory
         return $this->positive('vaulter-collaboration.compaction.trigger_age', 600);
     }
 
+    /** The uncheckpointed updates of a strict-profile generation that make it due for compaction. */
+    public function strictCompactionTriggerUpdates(): int
+    {
+        return $this->positive('vaulter-collaboration.compaction.strict_trigger_updates', 200);
+    }
+
+    /** The bytes of uncheckpointed updates of a strict-profile generation that make it due for compaction. */
+    public function strictCompactionTriggerBytes(): int
+    {
+        return $this->positive('vaulter-collaboration.compaction.strict_trigger_bytes', 262144);
+    }
+
+    /** The idle age in seconds of a strict-profile generation's latest update that makes it due for compaction. */
+    public function strictCompactionTriggerAge(): int
+    {
+        return $this->positive('vaulter-collaboration.compaction.strict_trigger_age', 60);
+    }
+
     /** How many seconds a compaction lease keeps a document from other hubs. */
     public function compactionLeaseTtl(): int
     {
@@ -438,6 +456,12 @@ final readonly class CollaborationOptions implements OptionsFactory
         $seconds = is_numeric($value) ? (int) $value : 300;
 
         return max($seconds, 1);
+    }
+
+    /** How many seconds a strict-room writer ownership lease stays valid before takeover. */
+    public function ownerLeaseTtl(): int
+    {
+        return $this->positive('vaulter-collaboration.hub.owner_lease_ttl', 15);
     }
 
     /** The longest a room token may live (seconds): bounds the exposure of a lost control message by it. */

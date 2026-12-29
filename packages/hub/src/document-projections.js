@@ -1,7 +1,9 @@
 import { isDeepStrictEqual, types } from 'node:util'
 import * as Y from 'yjs'
 import { SUPPORTED_SCHEMA_TYPES } from './config.js'
-import { isRecord } from './schema.js'
+import { FIRST_PARTY_OFFICE_TYPES, isSafeJsonKey, validateJsonDocumentSnapshot } from './schema.js'
+
+const DOCUMENT_TYPE_KEY = /^[a-z0-9-]+\/[a-z0-9-]+$/
 
 function key(type, version, format) {
   return JSON.stringify([type, version, format])
@@ -21,20 +23,154 @@ function synchronousResult(value) {
   return value
 }
 
+function normalizeProjection(entry, { allowVaulterNamespace }) {
+  if (!entry || typeof entry !== 'object') {
+    throw new TypeError('Invalid document projection')
+  }
+  const { documentType, schemaVersion, stateFormat, seed, project } = entry
+  const validNamespace = allowVaulterNamespace
+    ? !SUPPORTED_SCHEMA_TYPES.includes(documentType)
+    : !documentType?.startsWith?.('vaulter/')
+  if (typeof documentType !== 'string' || !DOCUMENT_TYPE_KEY.test(documentType) ||
+      !validNamespace || !Number.isSafeInteger(schemaVersion) || schemaVersion < 1 ||
+      stateFormat !== 'yjs-update-v2' || !synchronousHandler(seed) || !synchronousHandler(project)) {
+    throw new TypeError(allowVaulterNamespace ? 'Invalid document projection' : 'Invalid host document projection')
+  }
+  return Object.freeze({ documentType, schemaVersion, stateFormat, seed, project })
+}
+
+/**
+ * Builds a strict, synchronous, lossless Y.Map JSON-document codec for a strict-profile Yjs room.
+ * Rejects foreign Yjs roots, sequence/text smuggling under the map root, prototype-pollution keys,
+ * integer top-level keys, non-finite numbers, invalid UTF-16 surrogates, and excessive nesting depth.
+ */
+export function createJsonMapProjection({
+  documentType,
+  schemaVersion = 1,
+  stateFormat = 'yjs-update-v2',
+  rootName = 'content',
+  validate = null,
+}) {
+  if (typeof rootName !== 'string' || rootName === '' || !isSafeJsonKey(rootName)) {
+    throw new TypeError('Invalid Yjs map root name')
+  }
+  if (validate !== null && !synchronousHandler(validate)) {
+    throw new TypeError('Expected a synchronous document validator')
+  }
+  return normalizeProjection({
+    documentType,
+    schemaVersion,
+    stateFormat,
+    seed(doc, snapshot) {
+      if (!validateJsonDocumentSnapshot(snapshot)) {
+        throw new TypeError('Invalid JSON document snapshot')
+      }
+      if (validate !== null && validate(snapshot) === false) {
+        throw new TypeError('Document snapshot failed schema validation')
+      }
+      const root = doc.getMap(rootName)
+      for (const [entryKey, value] of Object.entries(snapshot)) {
+        root.set(entryKey, structuredClone(value))
+      }
+    },
+    project(doc, ctx) {
+      const entries = ctx.readMapRoot(rootName, [rootName])
+      const result = {}
+      for (const [entryKey, value] of entries) {
+        if (!isSafeJsonKey(entryKey)) {
+          throw new TypeError('Unsafe document property key')
+        }
+        Object.defineProperty(result, entryKey, {
+          value: structuredClone(value),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      }
+      if (!validateJsonDocumentSnapshot(result)) {
+        throw new TypeError('Invalid projected JSON document')
+      }
+      if (validate !== null && validate(result) === false) {
+        throw new TypeError('Projected document failed schema validation')
+      }
+      return result
+    },
+  }, { allowVaulterNamespace: true })
+}
+
+const DEFAULT_OFFICE_ROOTS = Object.freeze({
+  'vaulter/slides': 'slides',
+  'vaulter/board': 'board',
+  'vaulter/html': 'html',
+})
+
+/** Pluggable process-level codec registry (seeded with first-party Office JSON-map codecs). */
+const registeredProjections = new Map()
+
+for (const documentType of FIRST_PARTY_OFFICE_TYPES) {
+  const codec = createJsonMapProjection({
+    documentType,
+    schemaVersion: 1,
+    stateFormat: 'yjs-update-v2',
+    rootName: DEFAULT_OFFICE_ROOTS[documentType] ?? 'content',
+  })
+  registeredProjections.set(key(codec.documentType, codec.schemaVersion, codec.stateFormat), codec)
+}
+
+/**
+ * Registers a pluggable Yjs document projection codec (including first-party `vaulter/*` Office
+ * types alongside built-in TipTap types). Built-in TipTap schemas (`vaulter/rich-text`,
+ * `vaulter/markdown`) cannot be overridden. Returns an idempotent dispose function.
+ */
+export function registerDocumentProjection(documentType, codec, { replace = false } = {}) {
+  if (!codec || typeof codec !== 'object') {
+    throw new TypeError('Invalid document projection')
+  }
+  const normalized = normalizeProjection({
+    documentType,
+    schemaVersion: codec.schemaVersion ?? 1,
+    stateFormat: codec.stateFormat ?? 'yjs-update-v2',
+    seed: codec.seed,
+    project: codec.project,
+  }, { allowVaulterNamespace: true })
+  const id = key(normalized.documentType, normalized.schemaVersion, normalized.stateFormat)
+  const previous = registeredProjections.get(id)
+  if (previous !== undefined && !replace) {
+    throw new TypeError('Duplicate document projection')
+  }
+  registeredProjections.set(id, normalized)
+
+  let disposed = false
+  return () => {
+    if (disposed) return false
+    disposed = true
+    if (registeredProjections.get(id) !== normalized) return false
+    if (previous !== undefined) {
+      registeredProjections.set(id, previous)
+    } else {
+      registeredProjections.delete(id)
+    }
+    return true
+  }
+}
+
+export function registeredDocumentProjections() {
+  return Object.freeze([...registeredProjections.values()])
+}
+
 class Registry {
   #entries = new Map()
 
   constructor(entries) {
     if (!Array.isArray(entries)) throw new TypeError('Expected an array of document projections')
-    for (const { documentType, schemaVersion, stateFormat, seed, project } of entries) {
-      if (typeof documentType !== 'string' || !/^[a-z0-9-]+\/[a-z0-9-]+$/.test(documentType) ||
-          documentType.startsWith('vaulter/') || !Number.isSafeInteger(schemaVersion) || schemaVersion < 1 ||
-          stateFormat !== 'yjs-update-v2' || !synchronousHandler(seed) || !synchronousHandler(project)) {
-        throw new TypeError('Invalid host document projection')
-      }
-      const id = key(documentType, schemaVersion, stateFormat)
+    for (const [id, entry] of registeredProjections) {
+      this.#entries.set(id, entry)
+    }
+    for (const raw of entries) {
+      const normalized = normalizeProjection(raw, { allowVaulterNamespace: false })
+      const id = key(normalized.documentType, normalized.schemaVersion, normalized.stateFormat)
       if (this.#entries.has(id)) throw new TypeError('Duplicate host document projection')
-      this.#entries.set(id, Object.freeze({ documentType, schemaVersion, stateFormat, seed, project }))
+      this.#entries.set(id, normalized)
     }
     Object.freeze(this)
   }
@@ -80,16 +216,7 @@ function contextFor(doc) {
 // HubCheckpointController decodes into associative PHP arrays. An empty object
 // becomes a list, and integer keys are discarded before the host codec is called.
 function checkpointObject(value) {
-  if (!isRecord(value)) return false
-  const keys = Object.keys(value)
-  return keys.length > 0 && !keys.some(key => /^(?:0|-?[1-9][0-9]*)$/.test(key)) && jsonValue(value)
-}
-
-function jsonValue(value) {
-  if (value === null || typeof value === 'boolean' || Number.isFinite(value)) return true
-  if (typeof value === 'string') return value.isWellFormed()
-  if (Array.isArray(value)) return value.length === Object.keys(value).length && value.every(jsonValue)
-  return isRecord(value) && Object.keys(value).every(key => key.isWellFormed() && jsonValue(value[key]))
+  return validateJsonDocumentSnapshot(value)
 }
 
 export function projectHost(projection, doc) {

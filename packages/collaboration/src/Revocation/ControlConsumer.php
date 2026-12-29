@@ -20,6 +20,7 @@ use Vaulter\Events\Outbox\DeliveryClass;
 use Vaulter\Events\Outbox\DeliveryControl;
 use Vaulter\Events\Outbox\OutboxConsumer;
 use Vaulter\Events\Outbox\OutboxEnvelope;
+use Vaulter\ValueObjects\Access\ActorRef;
 
 /**
  * Sends committed room and permission changes to the hubs. Delivery is ephemeral: the journal's
@@ -112,9 +113,13 @@ final readonly class ControlConsumer implements OutboxConsumer
         $driveId = $envelope->payload['drive_id'] ?? null;
         $driveId = is_string($driveId) && $driveId !== '' ? $driveId : null;
         $subjectMeta = $envelope->payload['subject'] ?? null;
-        $nodeId = is_array($subjectMeta) && ($subjectMeta['type'] ?? null) === 'node' && is_string($subjectMeta['id'] ?? null) && $subjectMeta['id'] !== ''
-            ? $subjectMeta['id']
-            : null;
+        $dataNodeId = $data['node_id'] ?? null;
+        $nodeId = match (true) {
+            is_string($dataNodeId) && $dataNodeId !== '' => $dataNodeId,
+            is_int($dataNodeId) => (string) $dataNodeId,
+            is_array($subjectMeta) && ($subjectMeta['type'] ?? null) === 'node' && is_string($subjectMeta['id'] ?? null) && $subjectMeta['id'] !== '' => $subjectMeta['id'],
+            default => null,
+        };
 
         return match ($envelope->type) {
             CommandEventType::Committed->value => [
@@ -124,14 +129,68 @@ final readonly class ControlConsumer implements OutboxConsumer
             DocumentEventType::DocumentRestored->value, DocumentEventType::DocumentUpdated->value => $this->epochBump($envelope, $data, $driveId),
             DriveEventType::GrantRevoked->value => $this->subjectRevocation($data, $driveId),
             // Inherited and group permissions can affect principals that the invalidation does not name.
-            DriveEventType::EffectivePermissionsChanged->value => [
-                'drive_id' => $driveId,
-                'scope' => is_string($data['scope'] ?? null) ? $data['scope'] : ($driveId === null ? 'global' : 'drive'),
-                'permissions_version' => $this->versions->of(PermissionVersions::key($driveId)),
-                'at' => $envelope->createdAt->utc()->format('Y-m-d\TH:i:s.v\Z'),
-            ] + ($nodeId !== null ? ['node_id' => $nodeId] : []),
+            DriveEventType::EffectivePermissionsChanged->value => $this->effectivePermissionsMessage($envelope, $data, $driveId, $nodeId),
             default => null,
         };
+    }
+
+    /**
+     * @param  array<array-key, mixed> $data
+     * @return array<string, mixed>
+     */
+    private function effectivePermissionsMessage(OutboxEnvelope $envelope, array $data, ?string $driveId, ?string $nodeId): array
+    {
+        $scope = is_string($data['scope'] ?? null) ? $data['scope'] : ($driveId === null ? 'global' : 'drive');
+        $subjectRef = $this->dataSubject($data);
+        $useFourTuple = ($scope === 'node' && $nodeId !== null) || $subjectRef instanceof ActorRef;
+
+        if ($useFourTuple) {
+            $permissionsVersion = $driveId !== null
+                ? $this->versions->current($driveId, $nodeId, $subjectRef)->toClaim()
+                : new PermissionVersion(
+                    drive: 0,
+                    global: $this->versions->of(PermissionVersions::GLOBAL),
+                    node: $nodeId !== null ? $this->versions->of('node:'.$nodeId) : 0,
+                    subject: $subjectRef instanceof ActorRef ? $this->versions->of('subject:'.$subjectRef->type.':'.$subjectRef->id) : 0,
+                )->toClaim();
+        } else {
+            $permissionsVersion = $this->versions->of(PermissionVersions::key($driveId));
+        }
+
+        $message = [
+            'drive_id' => $driveId,
+            'scope' => $scope,
+            'permissions_version' => $permissionsVersion,
+            'at' => $envelope->createdAt->utc()->format('Y-m-d\TH:i:s.v\Z'),
+        ];
+
+        if ($nodeId !== null && ($scope === 'node' || $useFourTuple)) {
+            $message['node_id'] = $nodeId;
+        }
+        if ($subjectRef instanceof ActorRef) {
+            $message['subject_type'] = $subjectRef->type;
+            $message['subject_id'] = (string) $subjectRef->id;
+        }
+
+        return $message;
+    }
+
+    /** @param array<array-key, mixed> $data */
+    private function dataSubject(array $data): ?ActorRef
+    {
+        $subject = $data['subject'] ?? null;
+        if (!is_array($subject) || !is_string($subject['type'] ?? null) || $subject['type'] === '') {
+            return null;
+        }
+        $id = $subject['id'] ?? null;
+        if (is_int($id)) {
+            return new ActorRef(type: $subject['type'], id: (string) $id);
+        }
+        if (is_string($id) && $id !== '') {
+            return new ActorRef(type: $subject['type'], id: $id);
+        }
+
+        return null;
     }
 
     /** @param array<array-key, mixed> $data

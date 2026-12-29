@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Vaulter\Collaboration\Contracts\CommandPayloadNormalizer;
 use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
 use Vaulter\Collaboration\Persistence\CommandActor;
 use Vaulter\Collaboration\Persistence\CommandCandidates;
@@ -378,3 +379,77 @@ it('refuses tenant drift before exposing or settling a command', function (bool 
         ->toThrow(LogicException::class, 'Invalid stored collaboration command scope.')
         ->and($commands->value('state'))->toBe('running');
 })->with([[true, false], [false, true], [true, true]]);
+
+it('normalizes legacy Office mark strings via the default OfficeCommandPayloadNormalizer', function (): void {
+    Hub::configure();
+    $node = Hub::document();
+    $db = app(VaulterDatabase::class);
+    $db->write(fn () => Hub::aggregate($node)->forceFill(['write_mode' => 'journal'])->save());
+    $owner = (string) Str::uuid();
+    $db->transaction(function () use ($node, $owner): void {
+        $doc = app(CollaborativeState::class)->lock($node->getKey());
+        $rooms = app(RoomOwnership::class);
+        $rooms->selectProfile($doc, strict: true);
+        $rooms->acquire($doc, $owner);
+    });
+    $scope = new CommandActor(Actor::user(AccessTestHelpers::user())->ref(), null, 'test', 'writer', (string) $node->drive_id, (string) $node->getKey());
+    $journal = app(CommandJournal::class);
+    $intent = [
+        'preconditions' => [[
+            'expected_block' => [
+                'content' => [
+                    ['type' => 'text', 'text' => 'Bold', 'marks' => "{\"type\":\"bold\"}\n{\"type\":\"italic\"}"],
+                    ['type' => 'text', 'text' => 'Plain', 'marks' => ''],
+                ],
+            ],
+        ]],
+        'atomic_effects' => [],
+    ];
+    $journal->register($scope, 'cmd-marks', (string) Str::uuid(), hash('sha256', 'marks'), 0, 1, 0, $intent);
+
+    $documentId = (string) Hub::aggregate($node)->getKey();
+    $defaultNext = Hub::callV2('commands/next', [
+        'document_id' => $documentId,
+        'generation' => 0,
+        'owner_id' => $owner,
+        'owner_fence' => 1,
+    ], null)->assertOk()->json('command');
+
+    expect($defaultNext['intent']['preconditions'][0]['expected_block']['content'][0]['marks'])
+        ->toBe([['type' => 'bold'], ['type' => 'italic']])
+        ->and($defaultNext['intent']['preconditions'][0]['expected_block']['content'][1]['marks'])
+        ->toBe([]);
+});
+
+it('supports custom CommandPayloadNormalizer overrides via the container', function (): void {
+    Hub::configure();
+    app()->bind(CommandPayloadNormalizer::class, static fn (): CommandPayloadNormalizer => new class implements CommandPayloadNormalizer
+    {
+        public function normalize(array $command): array
+        {
+            $command['normalized_by'] = 'custom-module';
+
+            return $command;
+        }
+    });
+
+    $node = Hub::document();
+    $db = app(VaulterDatabase::class);
+    $db->write(fn () => Hub::aggregate($node)->forceFill(['write_mode' => 'journal'])->save());
+    $owner = (string) Str::uuid();
+    $db->transaction(function () use ($node, $owner): void {
+        $doc = app(CollaborativeState::class)->lock($node->getKey());
+        $rooms = app(RoomOwnership::class);
+        $rooms->selectProfile($doc, strict: true);
+        $rooms->acquire($doc, $owner);
+    });
+    $scope = new CommandActor(Actor::user(AccessTestHelpers::user())->ref(), null, 'test', 'writer', (string) $node->drive_id, (string) $node->getKey());
+    app(CommandJournal::class)->register($scope, 'cmd-custom', (string) Str::uuid(), hash('sha256', 'custom'), 0, 1, 0, ['atomic_effects' => []]);
+
+    Hub::callV2('commands/next', [
+        'document_id' => (string) Hub::aggregate($node)->getKey(),
+        'generation' => 0,
+        'owner_id' => $owner,
+        'owner_fence' => 1,
+    ], null)->assertOk()->assertJsonPath('command.normalized_by', 'custom-module');
+});

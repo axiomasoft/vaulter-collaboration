@@ -119,10 +119,11 @@ final readonly class CollaborationCallResolver
             return false;
         }
 
+        $now = Carbon::now()->getTimestamp();
         $tolerance = $this->config->hubTimestampTolerance();
         $timestamp = (int) $presentedTimestamp;
 
-        if (abs(time() - $timestamp) > $tolerance) {
+        if (abs($now - $timestamp) > $tolerance) {
             return false;
         }
 
@@ -137,7 +138,7 @@ final readonly class CollaborationCallResolver
 
         // The signature stays acceptable until $timestamp + $tolerance (a future timestamp
         // stretches that to 2 × tolerance from now), so the nonce must live that long.
-        $remaining = max(1, $timestamp + $tolerance - time() + 1);
+        $remaining = max(1, $timestamp + $tolerance - $now + 1);
 
         // The exact same (now verified-valid) signature was already accepted
         // while it was still within its tolerance window — a replayed request.
