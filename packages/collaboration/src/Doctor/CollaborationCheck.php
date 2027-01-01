@@ -13,6 +13,7 @@ use Throwable;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
 use Vaulter\Collaboration\Drain\DrainState;
+use Vaulter\Collaboration\Revocation\Transports\RedisControlTransport;
 
 /**
  * The settings of an active collaboration module. Evidence names the settings and says whether they are set; the
@@ -32,6 +33,7 @@ final readonly class CollaborationCheck implements DoctorCheck
         private Repository $settings,
         private DrainState $draining,
         private CollaborationDiagnostics $diagnostics,
+        private RedisControlTransport $redisControl,
     ) {}
 
     public function key(): string
@@ -113,6 +115,11 @@ final readonly class CollaborationCheck implements DoctorCheck
             $warnings[] = $lag;
         }
 
+        $redisControl = $this->redisControlWarning();
+        if ($redisControl !== null) {
+            $warnings[] = $redisControl;
+        }
+
         if ($problems === [] && $warnings === []) {
             return [DoctorFinding::ok(code: 'collaboration.hub_ok', message: 'The collaboration settings are complete.', evidence: $evidence)];
         }
@@ -148,6 +155,34 @@ final readonly class CollaborationCheck implements DoctorCheck
             ),
             'ensure the collaboration hub compaction worker is running and inspect with vaulter:collaboration:status',
         ];
+    }
+
+    /** @return array{0: string, 1: string, 2: string}|null */
+    private function redisControlWarning(): ?array
+    {
+        if ($this->config->controlTransport() !== 'redis') {
+            return null;
+        }
+
+        try {
+            $subscribers = $this->redisControl->subscriberCount();
+        } catch (Throwable) {
+            return [
+                'collaboration.control_redis_unreachable',
+                'The Redis control channel could not be probed with PUBSUB NUMSUB.',
+                'verify the vaulter-collaboration.control.redis.connection settings and Redis connectivity',
+            ];
+        }
+
+        if ($subscribers === 0) {
+            return [
+                'collaboration.control_redis_no_subscribers',
+                sprintf('No collaboration hub is subscribed to the raw Redis control channel "%s".', RedisControlTransport::CHANNEL),
+                'ensure the collaboration hub is running and subscribed to vaulter:collab:control on the same Redis server',
+            ];
+        }
+
+        return null;
     }
 
     private function string(string $key): ?string

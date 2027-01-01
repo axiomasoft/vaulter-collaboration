@@ -3,11 +3,14 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Redis\Factory as RedisFactory;
+use Illuminate\Redis\Connections\Connection as RedisConnection;
 use Packman\Doctor\Data\DoctorContext;
 use Packman\Doctor\Data\DoctorFinding;
 use Packman\Doctor\Enums\Severity as DoctorSeverity;
 use Vaulter\Collaboration\Drain\DrainState;
 use Vaulter\Collaboration\Providers\CollaborationRegistrar;
+use Vaulter\Collaboration\Revocation\Transports\RedisControlTransport;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
 use Vaulter\Collaboration\Tests\Support\Compaction;
 use Vaulter\Doctor\DoctorRunner;
@@ -145,4 +148,38 @@ it('warns when uncheckpointed collaboration tails lag past twice trigger_age', f
     $codes = array_map(static fn (DoctorFinding $finding): string => $finding->code, collaborationFindings());
 
     expect($codes)->toContain('collaboration.compaction_lag');
+});
+
+it('probes Redis control channel subscribers when control.transport is redis', function (): void {
+    configureHub();
+    config([
+        'vaulter-collaboration.control.transport' => 'redis',
+        'vaulter-collaboration.control.redis.connection' => 'control',
+    ]);
+
+    $zeroConn = Mockery::mock(RedisConnection::class);
+    $zeroConn->shouldReceive('command')->once()->with('rawCommand', ['PUBSUB', 'NUMSUB', RedisControlTransport::CHANNEL])->andReturn([RedisControlTransport::CHANNEL, 0]);
+    $zeroFactory = Mockery::mock(RedisFactory::class);
+    $zeroFactory->shouldReceive('connection')->once()->with('control')->andReturn($zeroConn);
+    $this->app->instance(RedisFactory::class, $zeroFactory);
+
+    $zeroFinding = collaborationFindings()[0];
+    expect($zeroFinding->code)->toBe('collaboration.control_redis_no_subscribers')
+        ->and($zeroFinding->severity)->toBe(DoctorSeverity::Warning);
+
+    $failFactory = Mockery::mock(RedisFactory::class);
+    $failFactory->shouldReceive('connection')->once()->with('control')->andThrow(new RuntimeException('connection refused'));
+    $this->app->instance(RedisFactory::class, $failFactory);
+
+    $failFinding = collaborationFindings()[0];
+    expect($failFinding->code)->toBe('collaboration.control_redis_unreachable')
+        ->and($failFinding->severity)->toBe(DoctorSeverity::Warning);
+
+    $okConn = Mockery::mock(RedisConnection::class);
+    $okConn->shouldReceive('command')->once()->with('rawCommand', ['PUBSUB', 'NUMSUB', RedisControlTransport::CHANNEL])->andReturn([RedisControlTransport::CHANNEL, 2]);
+    $okFactory = Mockery::mock(RedisFactory::class);
+    $okFactory->shouldReceive('connection')->once()->with('control')->andReturn($okConn);
+    $this->app->instance(RedisFactory::class, $okFactory);
+
+    expect(collaborationFindings()[0]->code)->toBe('collaboration.hub_ok');
 });
