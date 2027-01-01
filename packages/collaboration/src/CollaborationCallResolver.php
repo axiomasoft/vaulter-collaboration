@@ -6,6 +6,7 @@ namespace Vaulter\Collaboration;
 
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
+use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
@@ -24,7 +25,7 @@ use Vaulter\ValueObjects\Access\ActorRef;
  *   - the room JWT the client got from collaborationSession() and the hub relays
  *     (HS256, a key of hub.jwt_keys named by its `kid`): it names the user, the room and the scope, so the hub can
  *     never act for anyone, anywhere or with more rights than the token carries;
- *   - an HMAC-SHA256 signature of "{timestamp}.{rawBody}" keyed by hub.webhook_secret,
+ *   - an HMAC-SHA256 request signature keyed by hub.webhook_secret,
  *     with a bounded timestamp and a replay cache in the application's Cache store
  *     (shared by every instance): a captured request cannot be replayed or altered.
  *     The hub puts a random nonce in every body, so two genuine calls with the same
@@ -45,11 +46,16 @@ final readonly class CollaborationCallResolver
      */
     public const string SIGNATURE_HEADER = 'X-Vaulter-Collab-Signature';
 
+    public const string SIGNATURE_V2_HEADER = 'X-Vaulter-Collab-Signature-V2';
+
     /**
      * The cache-key prefix a presented signature is remembered under for the
      * tolerance window, so a replayed signature is refused.
      */
     private const string NONCE_CACHE_PREFIX = 'vaulter:collaboration:webhook-nonce:';
+
+    // Only the registered route suffix is shared across proxies and API prefixes.
+    private const string HUB_ROUTE = '~/collaboration/hub/(?:authenticate|load|append|renew|ownership/(?:acquire|renew)|commands/(?:next|settle)|branches/recover|compaction/lease|checkpoint|recheck)\z~';
 
     public function __construct(
         private CollaborationOptions $config,
@@ -66,54 +72,43 @@ final readonly class CollaborationCallResolver
         return hash_hmac('sha256', $timestamp.'.'.$rawBody, $secret);
     }
 
-    /**
-     * The verified call, or null when the token is missing, tampered, expired or does
-     * not describe one room exactly, or the body signature does not verify (missing,
-     * stale, replayed, wrong). The caller turns null into a 401.
-     */
-    public function resolve(
-        ?string $bearerToken,
+    public static function signatureV2(string $rawBody, string $secret, int $timestamp, string $direction, string $method, string $path, string $bearer = ''): string
+    {
+        $canonical = implode("\n", [
+            'v2', $direction, strtoupper($method).' '.$path, (string) $timestamp,
+            hash('sha256', $rawBody), hash('sha256', $bearer),
+        ]);
+
+        return hash_hmac('sha256', $canonical, $secret);
+    }
+
+    public function verifyRequest(Request $request): bool
+    {
+        return $this->verifyHub(
+            $request->header(self::TIMESTAMP_HEADER),
+            $request->header(self::SIGNATURE_HEADER),
+            $request->getContent(),
+            $request->header(self::SIGNATURE_V2_HEADER),
+            $request->getMethod(),
+            explode('?', $request->getRequestUri(), 2)[0],
+            $request->bearerToken() ?? '',
+        );
+    }
+
+    public function verifyHub(
         ?string $presentedTimestamp,
         ?string $presentedSignature,
         string $rawBody,
-    ): ?CollaborationCall {
-        $call = $this->verifyToken($bearerToken);
-
-        if (!$call instanceof CollaborationCall) {
-            return null;
-        }
-
-        if (!$this->verifySignature($presentedTimestamp, $presentedSignature, $rawBody)) {
-            return null;
-        }
-
-        return $call;
-    }
-
-    /**
-     * Whether a call the hub makes for itself — its compaction worker, not a room connection, so without a room JWT —
-     * carries a valid body signature (the same check, timestamp tolerance and replay cache as a room call's).
-     */
-    public function verifyHub(?string $presentedTimestamp, ?string $presentedSignature, string $rawBody): bool
-    {
-        return $this->verifySignature($presentedTimestamp, $presentedSignature, $rawBody);
-    }
-
-    /**
-     * Verify the body's HMAC-SHA256 signature: the timestamp must be a well-formed
-     * integer within ±tolerance of now, the signature must not have been seen before
-     * within that same window (replay), and it must equal the timing-safe HMAC of
-     * "{timestamp}.{rawBody}" keyed by the webhook secret ({@see self::signature()}), so
-     * Node and PHP MUST agree byte-for-byte on $rawBody (the exact HTTP request body, not
-     * a re-encoded copy).
-     */
-    private function verifySignature(?string $presentedTimestamp, ?string $presentedSignature, string $rawBody): bool
-    {
+        ?string $signatureV2 = null,
+        string $method = '',
+        string $path = '',
+        string $bearer = '',
+    ): bool {
         $secret = $this->config->hubWebhookSecret();
 
         if ($secret === null
             || !is_string($presentedTimestamp) || $presentedTimestamp === ''
-            || !is_string($presentedSignature) || $presentedSignature === ''
+            || ($signatureV2 === null && $presentedSignature === null)
             || !ctype_digit($presentedTimestamp)
         ) {
             return false;
@@ -127,9 +122,19 @@ final readonly class CollaborationCallResolver
             return false;
         }
 
-        $expected = self::signature(rawBody: $rawBody, secret: $secret->reveal(), timestamp: $timestamp);
+        if ($signatureV2 !== null) {
+            if (preg_match(self::HUB_ROUTE, $path, $matches) !== 1) {
+                return false;
+            }
+            $path = $matches[0];
+        }
 
-        if (!hash_equals($expected, $presentedSignature)) {
+        // Share the v1 replay key across versions, even for v2-only requests.
+        $nonce = self::signature($rawBody, $secret->reveal(), $timestamp);
+        $expected = $signatureV2 === null ? $nonce
+            : self::signatureV2($rawBody, $secret->reveal(), $timestamp, 'hub-to-php', $method, $path, $bearer);
+
+        if (!hash_equals($expected, $signatureV2 ?? $presentedSignature)) {
             // Invalid signature for this exact rawBody — do NOT burn the nonce slot,
             // otherwise a tampered/mutated delivery under a captured signature would
             // permanently block a subsequent legitimate delivery of the original body.
@@ -142,7 +147,7 @@ final readonly class CollaborationCallResolver
 
         // The exact same (now verified-valid) signature was already accepted
         // while it was still within its tolerance window — a replayed request.
-        return Cache::add(self::NONCE_CACHE_PREFIX.$presentedSignature, true, $remaining) !== false;
+        return Cache::add(self::NONCE_CACHE_PREFIX.$nonce, true, $remaining) !== false;
     }
 
     /**

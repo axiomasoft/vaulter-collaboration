@@ -15,6 +15,8 @@ use Vaulter\Collaboration\Configuration\CollaborationOptions;
 #[Internal]
 final readonly class HubEvidenceReader
 {
+    private const string PATH = '/verify-command';
+
     public function __construct(private Factory $http, private CollaborationOptions $options) {}
 
     /**
@@ -40,12 +42,14 @@ final readonly class HubEvidenceReader
         ], JSON_THROW_ON_ERROR);
         foreach ($this->options->controlHttpUrls() as $url) {
             $timestamp = time();
+            $endpoint = $url.self::PATH;
             try {
                 $reply = $this->http->timeout($this->options->controlHttpTimeout())->withoutRedirecting()
                     ->withHeaders([
                         CollaborationCallResolver::TIMESTAMP_HEADER => (string) $timestamp,
                         CollaborationCallResolver::SIGNATURE_HEADER => CollaborationCallResolver::signature($payload, $secret->reveal(), $timestamp),
-                    ])->withBody($payload, 'application/json')->post($url.'/verify-command');
+                        CollaborationCallResolver::SIGNATURE_V2_HEADER => CollaborationCallResolver::signatureV2($payload, $secret->reveal(), $timestamp, 'php-to-hub', 'POST', self::PATH),
+                    ])->withBody($payload, 'application/json')->post($endpoint);
             } catch (ConnectionException) {
                 continue;
             }

@@ -22,7 +22,7 @@ use Vaulter\Collaboration\Http\Support\RefusedHubCall;
  *
  * The JWT is read from the Authorization: Bearer header only, so it stays out of
  * bodies and logs. The signature is read from X-Vaulter-Collab-Timestamp +
- * X-Vaulter-Collab-Signature; the raw body via getContent() — the EXACT bytes the
+ * X-Vaulter-Collab-Signature-V2 (legacy X-Vaulter-Collab-Signature); the raw body via getContent() — the EXACT bytes the
  * resolver's HMAC check re-derives, never the parsed/re-encoded `$request->all()`.
  */
 #[Internal]
@@ -38,27 +38,14 @@ final class ResolveCollaborationCall
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next): Response
     {
-        $call = $this->resolver->resolve(
-            bearerToken: $this->bearer($request),
-            presentedTimestamp: $request->header(CollaborationCallResolver::TIMESTAMP_HEADER),
-            presentedSignature: $request->header(CollaborationCallResolver::SIGNATURE_HEADER),
-            rawBody: $request->getContent(),
-        );
-
-        // Answered by the problem renderer as 401 actor_required.
-        if (!$call instanceof CollaborationCall) {
-            // A signed call with an expired or foreign room token still comes from the hub: a plain, final 401 that
-            // spends no rate, so stale tokens never turn into a retryable 429.
-            $signed = $this->resolver->verifyHub(
-                presentedTimestamp: $request->header(CollaborationCallResolver::TIMESTAMP_HEADER),
-                presentedSignature: $request->header(CollaborationCallResolver::SIGNATURE_HEADER),
-                rawBody: $request->getContent(),
-            );
-            if ($signed) {
-                throw new AuthenticationException('Unauthenticated collaboration call.');
-            }
-
+        if (!$this->resolver->verifyRequest($request)) {
             return $this->refused->refuse($request, 'Unauthenticated collaboration call.');
+        }
+
+        $call = $this->resolver->verifyToken($this->bearer($request));
+        if (!$call instanceof CollaborationCall) {
+            // A signed call with a stale token is a final 401 and spends no rate.
+            throw new AuthenticationException('Unauthenticated collaboration call.');
         }
 
         $request->attributes->set(self::ATTRIBUTE, $call);

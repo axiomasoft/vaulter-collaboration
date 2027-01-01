@@ -17,6 +17,7 @@ use Illuminate\Support\Str;
 use Packman\Config\Exceptions\InvalidConfiguration;
 use Vaulter\Collaboration\CollaborationCallResolver;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Persistence\HubEvidenceReader;
 use Vaulter\Collaboration\Persistence\LogTables;
 use Vaulter\Collaboration\Revocation\ControlConsumer;
 use Vaulter\Collaboration\Revocation\ControlTransport;
@@ -245,6 +246,7 @@ it('signs the payload of a PostgreSQL control notification', function (): void {
     $signed = json_decode($notification, true, flags: JSON_THROW_ON_ERROR);
     expect($channel)->toBe(PostgresListenNotifyTransport::CHANNEL)
         ->and($signed['body'])->toBe($body)
+        ->and($signed['signature_v2'])->toBe(CollaborationCallResolver::signatureV2($body, Hub::WEBHOOK_SECRET, (int) $signed['timestamp'], 'php-to-hub', 'POST', '/control'))
         ->and($signed['signature'])->toBe(CollaborationCallResolver::signature($body, Hub::WEBHOOK_SECRET, (int) $signed['timestamp']));
 });
 
@@ -320,9 +322,9 @@ it('probes Redis control channel subscribers using PUBSUB NUMSUB for list and ma
 });
 
 it('posts a signed message to every hub, and fails after trying them all when one refuses', function (): void {
-    config()->set('vaulter-collaboration.control.http.urls', 'http://hub-1:1235, http://hub-2:1235/');
+    config()->set('vaulter-collaboration.control.http.urls', 'https://internal/hub-1, http://hub-2:1235/');
     Http::fake([
-        'hub-1:1235/control' => Http::response(null, 204),
+        'https://internal/hub-1/control' => Http::response(null, 204),
         'hub-2:1235/control' => Http::response(['error' => 'down'], 503),
     ]);
 
@@ -332,8 +334,25 @@ it('posts a signed message to every hub, and fails after trying them all when on
     Http::assertSent(static function (Request $request): bool {
         $timestamp = (int) $request->header(CollaborationCallResolver::TIMESTAMP_HEADER)[0];
 
-        return $request->body() === '{"v":1}'
+        return $request->url() === 'https://internal/hub-1/control'
+            && $request->body() === '{"v":1}'
+            && $request->header(CollaborationCallResolver::SIGNATURE_V2_HEADER)[0] === hash_hmac('sha256', "v2\nphp-to-hub\nPOST /control\n{$timestamp}\n".hash('sha256', $request->body())."\n".hash('sha256', ''), Hub::WEBHOOK_SECRET)
             && $request->header(CollaborationCallResolver::SIGNATURE_HEADER)[0] === CollaborationCallResolver::signature('{"v":1}', Hub::WEBHOOK_SECRET, $timestamp);
+    });
+});
+
+it('signs the verify-command listener path through a prefixed proxy', function (): void {
+    config()->set('vaulter-collaboration.control.http.urls', 'https://internal/hub-1');
+    $evidence = ['generation' => 0, 'position' => 1, 'text' => 'ok', 'textPassed' => true, 'marks' => [], 'marksPassed' => true];
+    Http::fake(['https://internal/hub-1/verify-command' => Http::response($evidence)]);
+
+    expect(app(HubEvidenceReader::class)->verify('42', 0, 1, []))->toBe($evidence);
+    Http::assertSent(static function (Request $request): bool {
+        $timestamp = (int) $request->header(CollaborationCallResolver::TIMESTAMP_HEADER)[0];
+
+        return $request->header(CollaborationCallResolver::SIGNATURE_V2_HEADER)[0] === CollaborationCallResolver::signatureV2(
+            $request->body(), Hub::WEBHOOK_SECRET, $timestamp, 'php-to-hub', 'POST', '/verify-command',
+        );
     });
 });
 

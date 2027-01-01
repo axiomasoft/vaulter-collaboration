@@ -37,6 +37,7 @@ final readonly class PostgresListenNotifyTransport implements ControlTransport
         $notification = json_encode([
             'timestamp' => (string) $timestamp,
             'signature' => CollaborationCallResolver::signature(rawBody: $message, secret: $secret->reveal(), timestamp: $timestamp),
+            'signature_v2' => CollaborationCallResolver::signatureV2($message, $secret->reveal(), $timestamp, 'php-to-hub', 'POST', HttpControlTransport::PATH),
             'body' => $message,
         ], JSON_THROW_ON_ERROR);
         $this->database->connection()->statement('SELECT pg_notify(?, ?)', [self::CHANNEL, $notification]);

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import pg from 'pg'
+import { signV2 } from './signature.js'
 
 // The hub's control channel (revocation): the backend's control consumer publishes
 // `{v: 1, drive_id|null, scope, permissions_version, at}` after a change of effective permissions
@@ -10,8 +11,8 @@ import pg from 'pg'
 //   - postgres: the hub LISTENs on vaulter_collab_control on VAULTER_COLLAB_CONTROL_POSTGRES_URL;
 //     each notification carries the same signed body as HTTP, since PostgreSQL channels have no ACL;
 //   - http: POST /control on the management listener (src/management.js), signed as the hub signs
-//     its own calls: HMAC-SHA256 of "{timestamp}.{rawBody}" keyed by VAULTER_COLLAB_WEBHOOK_SECRET in
-//     X-Vaulter-Collab-Timestamp / X-Vaulter-Collab-Signature. A request without a valid signature,
+//     its own calls. X-Vaulter-Collab-Signature-V2 takes precedence over v1 whenever present.
+//     A request without a valid signature,
 //     with a timestamp outside VAULTER_COLLAB_CONTROL_TOLERANCE_SECONDS or a signature already seen
 //     changes nothing (401); a signed message the hub cannot read is answered 422.
 // A message only tells the hub to ask: what a connection may do is the backend's answer to the
@@ -31,30 +32,36 @@ export const CONTROL_TOLERANCE_SECONDS = 300
 
 export const TIMESTAMP_HEADER = 'x-vaulter-collab-timestamp'
 export const SIGNATURE_HEADER = 'x-vaulter-collab-signature'
+export const SIGNATURE_V2_HEADER = 'x-vaulter-collab-signature-v2'
 
 const SCOPES = Object.freeze(['node', 'subtree', 'drive', 'global'])
 const HEX64 = /^[0-9a-f]{64}$/i
 
 /** The signature of a control body, as the backend computes it (hex HMAC-SHA256 of "{ts}.{body}"). */
 export function signControl(rawBody, secret, timestamp) {
-  return crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')
+  return crypto.createHmac('sha256', secret).update(`${timestamp}.`).update(rawBody).digest('hex')
 }
 
 function header(headers, name) {
-  const value = typeof headers?.get === 'function' ? headers.get(name) : headers?.[name]
+  const value = typeof headers?.get === 'function' ? (headers.get(name) ?? undefined) : headers?.[name]
 
-  return Array.isArray(value) ? value[0] : value
+  if (Array.isArray(value)) return value.length === 1 ? value[0] : null
+  return value
 }
 
 /**
  * Whether a control request is signed by the backend: `{ ok: true }` or `{ ok: false, reason }`
  * (no_secret, missing, timestamp, signature).
  */
-export function verifyControlSignature({ rawBody, timestamp, signature, secret, nowSeconds, toleranceSeconds = CONTROL_TOLERANCE_SECONDS }) {
+export function verifyControlSignature({
+  rawBody, timestamp, signature, signatureV2, method = 'POST', path = '/control', bearer = '',
+  secret, nowSeconds, toleranceSeconds = CONTROL_TOLERANCE_SECONDS,
+}) {
+  const presented = signatureV2 === undefined ? signature : signatureV2
   if (typeof secret !== 'string' || secret === '') {
     return { ok: false, reason: 'no_secret' }
   }
-  if (typeof timestamp !== 'string' || !/^\d{1,12}$/.test(timestamp.trim()) || typeof signature !== 'string' || !HEX64.test(signature.trim())) {
+  if (typeof timestamp !== 'string' || !/^\d{1,12}$/.test(timestamp.trim()) || typeof presented !== 'string' || !HEX64.test(presented.trim())) {
     return { ok: false, reason: 'missing' }
   }
 
@@ -64,8 +71,11 @@ export function verifyControlSignature({ rawBody, timestamp, signature, secret, 
     return { ok: false, reason: 'timestamp' }
   }
 
-  const expected = Buffer.from(signControl(rawBody, secret, at), 'hex')
-  const given = Buffer.from(signature.trim().toLowerCase(), 'hex')
+  const digest = signatureV2 === undefined
+    ? signControl(rawBody, secret, at)
+    : signV2({ rawBody, secret, timestamp: at, direction: 'php-to-hub', method, path, bearer })
+  const expected = Buffer.from(digest, 'hex')
+  const given = Buffer.from(presented.trim(), 'hex')
 
   return given.length === expected.length && crypto.timingSafeEqual(given, expected)
     ? { ok: true }
@@ -221,22 +231,28 @@ export function createControlChannel({
       .catch((error) => log.error?.(`Vaulter collab hub: a control message could not be applied: ${error?.message ?? error}`))
   }
 
-  /**
-   * POST /control: `{ status, body }`. 401 without a valid signature (nothing changes), 409 for a
-   * replayed one, 422 for a message the hub cannot read, 202 once the recheck is under way.
-   */
-  function receiveHttp({ headers, rawBody }, source = 'http') {
-    const nowMs = clock()
-    const body = typeof rawBody === 'string' ? rawBody : Buffer.from(rawBody ?? '').toString('utf8')
-    const signature = header(headers, SIGNATURE_HEADER)
-    const verified = verifyControlSignature({
-      rawBody: body,
+  function verifyRequest({ headers, rawBody, method, path }, nowMs) {
+    const authorization = header(headers, 'authorization')
+    const bearer = typeof authorization === 'string' ? /^Bearer +(.+)$/i.exec(authorization)?.[1] : undefined
+    return verifyControlSignature({
+      rawBody, method, path, bearer,
       timestamp: header(headers, TIMESTAMP_HEADER),
-      signature,
+      signature: header(headers, SIGNATURE_HEADER),
+      signatureV2: header(headers, SIGNATURE_V2_HEADER),
       secret: conf.webhookSecret,
       nowSeconds: Math.floor(nowMs / 1000),
       toleranceSeconds,
     })
+  }
+
+  /**
+   * POST /control: `{ status, body }`. 401 without a valid signature (nothing changes), 409 for a
+   * replayed one, 422 for a message the hub cannot read, 202 once the recheck is under way.
+   */
+  function receiveHttp({ headers, rawBody, method = 'POST', path = '/control' }, source = 'http') {
+    const nowMs = clock()
+    const body = rawBody ?? ''
+    const verified = verifyRequest({ headers, rawBody: body, method, path }, nowMs)
 
     if (!verified.ok) {
       stats.unauthorized += 1
@@ -246,7 +262,8 @@ export function createControlChannel({
     }
 
     forget(nowMs)
-    const key = signature.trim().toLowerCase()
+    // Use the same replay key even when v1 is omitted or stripped.
+    const key = signControl(body, conf.webhookSecret, Number(header(headers, TIMESTAMP_HEADER)))
 
     if (seen.has(key)) {
       stats.replayed += 1
@@ -268,16 +285,9 @@ export function createControlChannel({
     return { status: 202, body: { status: 'accepted' } }
   }
 
-  async function receiveVerification({ headers, rawBody }) {
+  async function receiveVerification({ headers, rawBody, method = 'POST', path = '/verify-command' }) {
     if (!verifyCommand) return { status: 404, body: { status: 'not_found' } }
-    const verified = verifyControlSignature({
-      rawBody,
-      timestamp: header(headers, TIMESTAMP_HEADER),
-      signature: header(headers, SIGNATURE_HEADER),
-      secret: conf.webhookSecret,
-      nowSeconds: Math.floor(clock() / 1000),
-      toleranceSeconds,
-    })
+    const verified = verifyRequest({ headers, rawBody, method, path }, clock())
     if (!verified.ok) return { status: 401, body: { status: 'unauthorized' } }
     let message
     try {
@@ -364,7 +374,11 @@ export function createControlChannel({
     }
     receiveHttp({
       rawBody: notification.body,
-      headers: { [TIMESTAMP_HEADER]: notification.timestamp, [SIGNATURE_HEADER]: notification.signature },
+      headers: {
+        [TIMESTAMP_HEADER]: notification.timestamp,
+        [SIGNATURE_HEADER]: notification.signature,
+        [SIGNATURE_V2_HEADER]: notification.signature_v2,
+      },
     }, 'postgres')
   }
 
