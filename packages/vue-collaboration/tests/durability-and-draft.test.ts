@@ -269,7 +269,7 @@ describe('retired draft recovery, IndexedDB resilience, and revocation cleanup',
     vm.dispose()
   })
 
-  it('clears persisted IndexedDB draft immediately when reload session fetch returns 401 or 403 and isolates IDB errors', async () => {
+  it('hides a persisted draft on 401 until reauthentication, clears it on 403 and isolates IDB errors', async () => {
     vi.stubGlobal('indexedDB', new IDBFactory())
     vi.stubGlobal('IDBKeyRange', IDBKeyRange)
 
@@ -305,6 +305,19 @@ describe('retired draft recovery, IndexedDB resilience, and revocation cleanup',
     await flush()
     await vi.waitFor(async () => expect(await readStored()).toHaveLength(1))
     vm1.dispose()
+
+    const expired = Object.assign(new Error('expired'), { status: 401 })
+    const reload = useCollaboration('42', {
+      client: clientFor(vi.fn().mockRejectedValueOnce(expired).mockResolvedValue(hocuspocusSession())),
+      draftPersistence: { tenant: 't1', actor: 'user:1' },
+      providers: { createHocuspocusProvider: () => fakeProvider().handle },
+    })
+    await expect(reload.connect()).rejects.toBe(expired)
+    expect(reload.draft.value).toBeNull()
+    expect(await readStored()).toHaveLength(1)
+    await reload.connect()
+    await vi.waitFor(() => expect(extractDraftText(reload.draft.value!)).toBe('secret draft'))
+    reload.dispose()
 
     // Reload after permission revocation: connect() fails with 403 -> clears IndexedDB draft.
     const forbidden = Object.assign(new Error('Forbidden'), { status: 403 })

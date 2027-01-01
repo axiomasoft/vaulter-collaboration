@@ -554,9 +554,12 @@ until disposal. For IndexedDB persistence, opt in with
 actor ID. Check `inspectDraft(draft).partial` before using the comparison. A draft can contain
 only pending envelopes if the full snapshot exceeded the storage limit or failed to decode.
 The recovery panel warns about incomplete text. Keep the original draft until recovery is confirmed.
-Recheck access before showing a preview. A current access refusal (HTTP 401/403 or a WebSocket access
-revocation) clears pending edits and all drafts for that document and identity. A superseded request
-cannot revoke a newer session.
+Recheck access before showing a preview. HTTP 401 makes the editor read-only and sets
+`issue.value` to `'reauthentication_required'`. Pending edits are retired and drafts are hidden.
+With IndexedDB enabled, call `connect()` after signing in again to restore the same actor's draft
+for review. A change of actor detected from the session JWT clears the previous drafts.
+HTTP 403, HTTP 404 and WebSocket access revocation clear pending edits and all drafts for that
+document and identity. A superseded request cannot revoke a newer session.
 
 For rollback, stop new sessions, preserve local edits and [drain the journal](#switching-the-module-off).
 Verify that the checkpoint covers the tail. Keep the journal and receipts if the drain fails.

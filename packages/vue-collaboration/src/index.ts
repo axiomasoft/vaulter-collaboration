@@ -53,6 +53,7 @@ export type {
 export { CollaborationCancelledError, useCollaboration } from './useCollaboration'
 export type {
   CollaborationDraft,
+  CollaborationIssue,
   CollaborationOverlayEvent,
   DraftPersistenceOptions,
   EnvelopeSettings,

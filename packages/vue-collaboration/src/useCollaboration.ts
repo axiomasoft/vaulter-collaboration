@@ -7,6 +7,7 @@ import type { DraftStore } from './draft-store'
 import {
   createEnvelopeQueue,
   DEFAULT_MAX_QUEUED_BYTES,
+  fromBase64,
   toBase64,
   uuidV4,
   type EnvelopeQueue,
@@ -38,6 +39,21 @@ export type EnvelopeSettings = Pick<
 >
 
 export type { CollaborationDraft }
+export type CollaborationIssue = 'reauthentication_required'
+
+// Compare identities from granted sessions only. Token validation belongs to the server.
+function actorIdentity(token: string): string | null {
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const payload = parts[1]!.replace(/-/g, '+').replace(/_/g, '/')
+    const { sub, sub_type } = JSON.parse(new TextDecoder().decode(fromBase64(payload)))
+    if (typeof sub !== 'string' && typeof sub !== 'number') return null
+    return JSON.stringify([sub_type, String(sub)])
+  } catch {
+    return null
+  }
+}
 
 export interface DraftPersistenceOptions {
   /** Stable authenticated host identities. Use an actor id qualified by its type. */
@@ -180,6 +196,7 @@ export interface UseCollaborationReturn {
    * After an epoch change, writes stay disabled until the replacement session and queue are set up.
    */
   readOnly: ComputedRef<boolean>
+  issue: Readonly<Ref<CollaborationIssue | null>>
   /** True when the session's schema is newer than `supportedSchemaVersion`. */
   schemaOutdated: Ref<boolean>
   /** The save status of the local edits; only the backend's ack makes it `saved`. */
@@ -224,6 +241,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   const draft = shallowRef<CollaborationDraft | null>(null)
   const waitingDrafts: CollaborationDraft[] = []
   let draftRevision = 0
+  const issue = ref<CollaborationIssue | null>(null)
+  let actor: string | null = null
   let hasIndexedDb = false
   if (options.draftPersistence?.actor.trim()) {
     // Even reading the IndexedDB property can throw in a restricted browser context.
@@ -353,6 +372,15 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     await draftWork
   }
 
+  function pauseForReauthentication(): void {
+    sessionReadOnly.value = true
+    issue.value = 'reauthentication_required'
+    resetDoc(true)
+    draftRevision += 1
+    draft.value = null
+    waitingDrafts.length = 0
+  }
+
   function revokeAccess(clearDocument = false): void {
     sessionReadOnly.value = true
     draftRevision += 1
@@ -460,6 +488,10 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       if (mine !== generation) {
         return null
       }
+      const nextActor = actorIdentity(resolved.session.token)
+      if (actor !== null && actor !== nextActor) revokeAccess(true)
+      actor = nextActor
+      issue.value = null
       const wasReadOnly = sessionReadOnly.value
       session.value = resolved.session
       schemaOutdated.value = resolved.schemaOutdated
@@ -473,7 +505,8 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     } catch (caught) {
       if (mine !== generation) return null
       const httpStatus = (caught as { status?: unknown })?.status
-      if (httpStatus === 401 || httpStatus === 403 || httpStatus === 404) revokeAccess(true)
+      if (httpStatus === 401) pauseForReauthentication()
+      else if (httpStatus === 403 || httpStatus === 404) revokeAccess(true)
       if (caught instanceof CollaborationCompatibilityError) stopIncompatibleSession()
       error.value = caught
       refreshStatus()
@@ -507,8 +540,10 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     if (keepDraft && queue !== null && queue.pendingCount > 0) {
       const retired = captureDraft(queue)
       draftRevision += 1
-      if (draft.value === null) draft.value = retired
-      else waitingDrafts.push(retired)
+      if (issue.value !== 'reauthentication_required') {
+        if (draft.value === null) draft.value = retired
+        else waitingDrafts.push(retired)
+      }
       persistDraft(store => store.save(retired, true))
     }
     syncedPeerClock = 0
@@ -784,6 +819,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     connecting,
     connected,
     readOnly,
+    issue,
     schemaOutdated,
     status,
     evidence,
