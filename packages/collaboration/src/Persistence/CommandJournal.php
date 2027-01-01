@@ -14,6 +14,7 @@ use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use stdClass;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Contracts\CommandSettlementReader;
 use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\Drain\DrainState;
 use Vaulter\Collaboration\RoomOwnership;
@@ -37,7 +38,7 @@ use Vaulter\ValueObjects\Access\ActorRef;
 
 /** Durable intents and business receipts. Node and document authority always precede the journal row lock. */
 #[Spi(SpiKind::Call)]
-final readonly class CommandJournal
+final readonly class CommandJournal implements CommandSettlementReader
 {
     private const int TARGET_LIMIT = 16;
 
@@ -69,7 +70,7 @@ final readonly class CommandJournal
      */
     public function register(CommandActor $scope, string $key, string $proposal, string $digest, int $generation, int $schema, int $readPosition, array $intent, ?string $traceparent = null, bool $recordStaleIntent = false): array
     {
-        if ($key === '' || strlen($key) > 255 || !Str::isUuid($proposal) || preg_match('/\A[0-9a-f]{64}\z/', $digest) !== 1
+        if ($key === '' || strlen($key) > 255 || !mb_check_encoding($key, 'UTF-8') || !Str::isUuid($proposal) || preg_match('/\A[0-9a-f]{64}\z/', $digest) !== 1
             || $generation < 0 || $schema < 1 || $readPosition < 0) {
             throw new RoomWriteConflict('invalid_intent');
         }
@@ -236,6 +237,34 @@ final readonly class CommandJournal
             'to_seq' => $row->to_seq === null ? null : LogTables::int($row->to_seq),
             'finalized_at' => $row->finalized_at,
         ];
+    }
+
+    public function settlement(CommandActor $scope, string $key): ?array
+    {
+        return $this->db->transaction(function () use ($scope, $key): ?array {
+            $doc = $this->state->lock($scope->resourceId);
+            $this->authorize($scope, $doc);
+            $row = $this->scope($scope)->where('command_id', $key)->whereIn('state', ['committed', 'rejected'])
+                ->first(['tenant_id', 'resource_id', 'document_id', 'project_scope', 'effective_subject', 'command_id',
+                    'state', 'generation', 'receipt_id', 'rejection_code', 'to_seq']);
+            if ($row === null || !self::matchesDocument($row, $doc) || $row->project_scope !== $scope->project
+                || $row->effective_subject !== $scope->subject || $row->command_id !== $key
+                || !in_array($row->state, ['committed', 'rejected'], true)
+                || ($row->receipt_id !== null && !is_string($row->receipt_id))
+                || ($row->rejection_code !== null && !is_string($row->rejection_code))) {
+                return null;
+            }
+
+            return [
+                'document_id' => $doc->documentId,
+                'command_id' => $key,
+                'state' => $row->state,
+                'generation' => LogTables::int($row->generation),
+                'receipt_id' => $row->receipt_id,
+                'rejection_code' => $row->rejection_code,
+                'to_seq' => $row->to_seq === null ? null : LogTables::int($row->to_seq),
+            ];
+        });
     }
 
     /** @return array<string, mixed>|null */
@@ -480,7 +509,10 @@ final readonly class CommandJournal
                 'owner_fence' => $fence, 'base_seq' => $base, 'finalized_at' => $this->tables->timestamp($now),
                 'intent' => self::redactOperation($row),
             ];
+            $rawCommandId = Identity::stringify($row->command_id);
+            $commandId = mb_check_encoding($rawCommandId, 'UTF-8') ? $rawCommandId : null;
             if ($reject !== null) {
+                $event = new CommandRejected($scope, $doc->documentId, $commandId, $reject, $generation, $id);
                 $terminal += ['state' => 'rejected', 'rejection_code' => $reject];
             } else {
                 $position = $base;
@@ -494,18 +526,17 @@ final readonly class CommandJournal
                     'evidence' => json_encode((object) $evidence, JSON_THROW_ON_ERROR),
                     'evidence_expires_at' => $this->tables->timestamp($now->copy()->addDay()),
                 ];
-                $recordCommitted = function () use ($scope, $doc, $receipt, $generation, $position): void {
-                    $this->events->record(new CommandCommitted($scope, $doc->documentId, $receipt, $generation, $position));
-                };
-                $tracer = $this->tracer ?? ($this->container->bound(TraceRecorder::class) ? $this->container->make(TraceRecorder::class) : null);
-                $storedTraceparent = self::storedTraceparent($row);
-                if ($tracer instanceof OtlpOpenTelemetryTraceRecorder && $tracer->currentTraceparent() === null && $storedTraceparent !== null) {
-                    $tracer->withTraceparent($storedTraceparent, $recordCommitted);
-                } else {
-                    $recordCommitted();
-                }
+                $event = new CommandCommitted($scope, $doc->documentId, $receipt, $generation, $position, $commandId);
             }
             $this->table()->where('id', $id)->where('state', 'running')->update($terminal);
+            $record = fn () => $this->events->record($event);
+            $tracer = $this->tracer ?? ($this->container->bound(TraceRecorder::class) ? $this->container->make(TraceRecorder::class) : null);
+            $storedTraceparent = self::storedTraceparent($row);
+            if ($tracer instanceof OtlpOpenTelemetryTraceRecorder && $tracer->currentTraceparent() === null && $storedTraceparent !== null) {
+                $tracer->withTraceparent($storedTraceparent, $record);
+            } else {
+                $record();
+            }
             $this->draining->assertAccepting();
 
             return $this->result($this->row($id));

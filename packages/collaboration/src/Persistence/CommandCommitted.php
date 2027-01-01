@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Vaulter\Collaboration\Persistence;
 
-use Packman\Attributes\Internal;
+use Packman\Attributes\Api;
 use Vaulter\Events\DomainEvent;
 use Vaulter\ValueObjects\Events\EventScope;
 use Vaulter\ValueObjects\Events\EventSubject;
 
-#[Internal]
+#[Api(since: '1.0')]
 final readonly class CommandCommitted extends DomainEvent
 {
     public function __construct(
@@ -18,6 +18,7 @@ final readonly class CommandCommitted extends DomainEvent
         private string $receipt,
         private int $generation,
         private int $position,
+        private ?string $commandId = null,
     ) {
         parent::__construct($scope->principal, $receipt);
     }
@@ -42,9 +43,10 @@ final readonly class CommandCommitted extends DomainEvent
         return $this->position;
     }
 
-    /** @return array{document_id: string, receipt_id: string, generation: int, position: int} */
+    /** @return array{document_id: string, receipt_id: string, generation: int, position: int, command_id?: string} */
     public function data(): array
     {
-        return ['document_id' => $this->documentId, 'receipt_id' => $this->receipt, 'generation' => $this->generation, 'position' => $this->position];
+        return ['document_id' => $this->documentId, 'receipt_id' => $this->receipt, 'generation' => $this->generation, 'position' => $this->position]
+            + ($this->commandId === null ? [] : ['command_id' => $this->commandId]);
     }
 }

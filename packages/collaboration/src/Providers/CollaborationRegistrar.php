@@ -16,12 +16,14 @@ use Packman\Attributes\Internal;
 use Vaulter\Collaboration\CollaborationSchedule;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Contracts\CommandPayloadNormalizer;
+use Vaulter\Collaboration\Contracts\CommandSettlementReader;
 use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics;
 use Vaulter\Collaboration\Drain\BackoffDrainWaiter;
 use Vaulter\Collaboration\Drain\DrainWaiter;
 use Vaulter\Collaboration\FirstPartyYjsTypeRegistry;
 use Vaulter\Collaboration\HostUserResolver as DefaultHostUserResolver;
+use Vaulter\Collaboration\Persistence\CommandJournal;
 use Vaulter\Collaboration\Persistence\OfficeCommandPayloadNormalizer;
 use Vaulter\Collaboration\Revocation\ControlConsumer;
 use Vaulter\Collaboration\Revocation\ControlTransport;
@@ -63,6 +65,8 @@ final class CollaborationRegistrar implements ModuleBindings
         // How a drain waits for the hub's checkpoint; a host or test may override.
         $app->bindIf(DrainWaiter::class, BackoffDrainWaiter::class);
         $app->bind(CollaborationDiagnostics::class, CollaborationDiagnostics::class);
+
+        $app->bindIf(CommandSettlementReader::class, CommandJournal::class);
 
         // Normalizes queued command payloads before delivery to the Hub.
         $app->bindIf(CommandPayloadNormalizer::class, OfficeCommandPayloadNormalizer::class);
