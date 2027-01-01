@@ -104,6 +104,11 @@ it('rejects non-UTF-8 command keys on register and omits invalid legacy keys fro
     expect(fn () => $journal->register($scope, "\xff\xfe", (string) Str::uuid(), hash('sha256', 'p'), 0, 1, 0, []))
         ->toThrow(RoomWriteConflict::class);
 
+    // PostgreSQL rejects invalid UTF-8 at the column level; SQLite and MySQL VARBINARY allow legacy rows.
+    if (DB::getDriverName() === 'pgsql') {
+        return;
+    }
+
     $row = $journal->register($scope, 'legacy-utf8', (string) Str::uuid(), hash('sha256', 'p'), 0, 1, 0, []);
     DB::table(app(DatabaseOptions::class)->table('collaboration_commands'))->where('id', $row['id'])->update(['command_id' => "\xff\xfe"]);
     $result = $journal->settle(Identity::stringify($row['id']), $owner, 1, 0, 0, Identity::stringify($row['fingerprint']), [], [], 'invalid_target');
