@@ -123,7 +123,8 @@ export function mergeLog(entry) {
 
   try {
     replayOrderedLog(document, checkpoint, entry.state_format, tail, COMPACTION_ORIGIN, entry.profile === 'strict')
-    if (entry.profile === 'strict' && (document.store.pendingStructs !== null || document.store.pendingDs !== null)) {
+    // A later record can supply a missing dependency. Only judge the complete replay.
+    if (document.store.pendingStructs !== null || document.store.pendingDs !== null) {
       throw new Error('The committed prefix has unresolved dependencies')
     }
   } catch (error) {

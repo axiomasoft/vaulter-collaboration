@@ -32,6 +32,10 @@ export { isWriteMessage }
 //       took it from its client (or made it) appends it;
 //   (d) sync step 1/2 and y-protocols updates: never appended and never acknowledged — a client
 //       repeats an unacknowledged update as an envelope with the same update_id.
+// A standard envelope can depend on sync-only structs. The live room also holds other writers'
+// uncommitted changes, so a diff against committed state could append unrelated edits under the
+// sender's token. Keep the hashed envelope intact. Compaction refuses the log until the missing
+// dependencies are committed.
 //
 // A room is loaded from its log: the checkpoint and the committed tail (C, H] replayed in seq
 // order. A generation without checkpoint and without log is seeded once from the document's JSON:

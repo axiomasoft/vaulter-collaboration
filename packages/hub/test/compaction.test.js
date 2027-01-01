@@ -5,6 +5,7 @@ import { TiptapTransformer } from '@hocuspocus/transformer'
 import { compactLease, CompactionError, REFUSAL } from '../src/compaction.js'
 import { buildSeed, sha256Hex } from '../src/persistence.js'
 import { extensionsFor, FIELD } from '../src/schema.js'
+import { createWorker, OUTCOME } from '../src/worker.js'
 
 // The compaction of one lease entry: a new Y.Doc gets the checkpoint C, then
 // the tail (C, H] in seq order; the state it publishes equals applying every update to the
@@ -214,6 +215,51 @@ test('refuses an update Yjs cannot read', () => {
   const base = stateOf(paragraphs('Stored'))
 
   assert.throws(() => compactLease(lease({ checkpoint: b64(base), head_seq: 5, tail: [record(5, new Uint8Array([1]))] })), refusedWith(REFUSAL.INVALID_UPDATE))
+})
+
+test('standard compaction reports a missing sync dependency and preserves the edit once it arrives', async () => {
+  const missing = stateOf(paragraphs('Synced'))
+  const edit = clientEdit(missing, 1, 'Acknowledged')
+  const entry = lease({ profile: 'standard', checkpoint_seq: 0, head_seq: 1, tail: [record(1, edit)] })
+  const errors = []
+  const published = []
+  const worker = createWorker({
+    backend: {
+      leaseCompaction: () => ({ ok: true, entries: [entry] }),
+      publishCheckpoint(checkpoint) {
+        published.push(checkpoint)
+        return { ok: true }
+      },
+    },
+    log: { error: (message) => errors.push(message) },
+  })
+
+  const { results } = await worker.runOnce()
+  assert.equal(results[0].outcome, OUTCOME.FAILED)
+  assert.equal(results[0].reason, REFUSAL.INVALID_UPDATE)
+  assert.match(errors[0], /unresolved dependencies/)
+  assert.equal(worker.stats().failures, 1)
+  assert.equal(published.length, 0)
+
+  const recovered = compactLease({ ...entry, head_seq: 2, tail: [...entry.tail, record(2, missing)] })
+  assert.deepEqual(blockTexts(recovered.content), ['Synced', 'Acknowledged'])
+})
+
+test('standard compaction refuses a delete whose target is missing', () => {
+  const client = documentOf(stateOf(paragraphs('Missing')))
+  const before = Y.encodeStateVector(client)
+  client.getXmlFragment(FIELD).delete(0, 1)
+  const deletion = Y.encodeStateAsUpdate(client, before)
+  client.destroy()
+  const entry = lease({ checkpoint_seq: 0, head_seq: 1, tail: [record(1, deletion)] })
+  assert.throws(() => compactLease(entry), refusedWith(REFUSAL.INVALID_UPDATE, /unresolved dependencies/))
+})
+
+test('strict compaction still refuses a correctly hashed edit with missing structs', () => {
+  const edit = clientEdit(stateOf(paragraphs('Missing')), 1, 'Dependent')
+  const tail = [{ ...record(1, edit), sha256: sha256Hex(edit) }]
+  const entry = lease({ profile: 'strict', checkpoint_seq: 0, head_seq: 1, tail })
+  assert.throws(() => compactLease(entry), refusedWith(REFUSAL.INVALID_UPDATE, /unresolved dependencies/))
 })
 
 test('refuses a projection that would lose an attribute the TipTap schema does not declare', () => {
