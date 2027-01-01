@@ -15,7 +15,8 @@ use Packman\Attributes\Internal;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 use Vaulter\Contracts\Observability\TraceRecorder;
-use Vaulter\Observability\OtlpOpenTelemetryTraceRecorder;
+use Vaulter\Observability\Traceparent;
+use Vaulter\Observability\TraceparentProvider;
 
 /**
  * Extracts W3C `traceparent` from authenticated collaboration hub calls and wraps
@@ -42,7 +43,7 @@ final readonly class TraceCollaborationCall
             $run = static fn (): Response => $next($request);
 
             $tracer = $this->tracer;
-            if ($tracer instanceof OtlpOpenTelemetryTraceRecorder) {
+            if ($tracer instanceof TraceparentProvider) {
                 $attributes = [
                     'http.request.method' => $request->method(),
                     'url.path' => '/'.ltrim($request->path(), '/'),
@@ -108,7 +109,7 @@ final readonly class TraceCollaborationCall
             return null;
         }
 
-        return OtlpOpenTelemetryTraceRecorder::formatTraceparent(
+        return Traceparent::format(
             $span->getContext()->getTraceId(),
             $span->getContext()->getSpanId(),
             $span->getContext()->isSampled(),
@@ -117,7 +118,7 @@ final readonly class TraceCollaborationCall
 
     private static function validTraceparent(mixed $raw): ?string
     {
-        return is_string($raw) && OtlpOpenTelemetryTraceRecorder::parseTraceparent($raw) !== null
+        return is_string($raw) && Traceparent::parse($raw) !== null
             ? strtolower(trim($raw))
             : null;
     }
