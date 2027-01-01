@@ -308,7 +308,7 @@ final class CollaborationSchema implements ModuleSchema
     /**
      * v_collaboration_receipts — the committed receipt of every update of a generation: a repeated update_id answers
      * with its seq, a different payload under the same id is refused. Receipts outlive the compaction of their payload
-     * and go only with the prune of a retired generation.
+     * and are pruned separately. Strict rooms keep all receipts until generation retirement.
      */
     private function defineReceipts(Blueprint $table, IdStrategy $ids): void
     {

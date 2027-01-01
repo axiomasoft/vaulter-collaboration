@@ -31,7 +31,7 @@ final readonly class LogTables
         'document_id', 'generation', 'protocol', 'head_seq', 'checkpoint_seq', 'checkpoint_version',
         'lease_token', 'lease_owner', 'lease_expires_at', 'lease_through_seq', 'drain_requested_at', 'retired_at',
         'profile', 'owner_fence', 'owner_id', 'owner_expires_at',
-        'tail_bytes', 'tail_wire_bytes', 'tail_oldest_at', 'tail_latest_at',
+        'tail_bytes', 'tail_wire_bytes', 'tail_oldest_at', 'tail_latest_at', 'receipt_floor',
     ];
 
     public function __construct(
@@ -187,6 +187,7 @@ final readonly class LogTables
             tailWireBytes: self::int($row->tail_wire_bytes),
             tailOldestAt: self::time($row->tail_oldest_at),
             tailLatestAt: self::time($row->tail_latest_at),
+            receiptFloor: $row->receipt_floor === null ? null : Identity::stringify($row->receipt_floor),
         );
     }
 

@@ -517,7 +517,7 @@ final readonly class CommandJournal implements CommandSettlementReader
             } else {
                 $position = $base;
                 foreach ($updates as $update) {
-                    $position = $this->updates->writeLocked($doc, $position, $update, allowDuplicate: false)->seq;
+                    $position = $this->updates->writeLocked($doc, $head, $update, allowDuplicate: false, headSeq: $position)->seq;
                 }
                 $receipt = (string) Str::uuid7();
                 $terminal += [

@@ -439,7 +439,7 @@ export function createPersistence({
   random = Math.random,
   redisOrigins = [],
   serverToken = null,
-  uuid = () => crypto.randomUUID(),
+  uuid = () => crypto.randomUUIDv7(),
   limits = null,
   heapUsed = () => process.memoryUsage().heapUsed,
 } = {}) {

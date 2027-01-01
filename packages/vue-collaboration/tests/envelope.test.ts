@@ -149,15 +149,20 @@ describe('envelope queue', () => {
     expect(queue.snapshot()).toEqual(transport.sent)
   })
 
-  it('gives every local update its own UUID v4 by default', () => {
+  it('gives every local update its own UUIDv7 with the creation timestamp by default', () => {
     const { doc, transport } = setup({ newId: undefined })
 
+    const before = Date.now()
     doc.edit([1])
     doc.edit([2])
 
     const [first, second] = transport.messages().map((message) => message.id as string)
-    expect(first).toMatch(UUID_V4)
-    expect(second).toMatch(UUID_V4)
+    for (const id of [first, second]) {
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      const timestamp = Number.parseInt(id.slice(0, 13).replace('-', ''), 16)
+      expect(timestamp).toBeGreaterThanOrEqual(before)
+      expect(timestamp).toBeLessThanOrEqual(Date.now())
+    }
     expect(first).not.toBe(second)
   })
 

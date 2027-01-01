@@ -30,7 +30,7 @@ use Vaulter\Support\LoadTier;
  * contract then publishes the state and clears the marker only when H covers it.
  *
  * In the same transaction the payloads of the generation through H are deleted, the head moves to (H, the new state
- * version) and the lease is spent. Receipts stay until the prune of the retired generation. A publication that
+ * version) and the lease is spent. Receipts survive publication for separate retention checks. A publication that
  * loses changes and deletes nothing.
  */
 #[Spi(SpiKind::Call)]

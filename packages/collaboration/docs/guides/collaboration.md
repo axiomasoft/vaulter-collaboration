@@ -107,6 +107,8 @@ return [
 | `drain.restore_deadline` | — | `10` | Seconds a restore, REST replace, content read or export of a *pending* document waits for the hub to compact it before `409 document_state_pending`. |
 | `drain.cache_store` | — | `null` (default store) | The cache store of the draining flag; must be shared by every PHP process (not `array`/`null`). |
 | `drain.max_append_tx` | — | `5` | The longest an append transaction may last; a drain reports no earlier than this after setting its flag. |
+| `receipts.prune_enabled` | — | `false` | Enable pruning in active standard rooms only after every writer uses UUIDv7. |
+| `receipts.retention_days` | — | `90` | Minimum age in days for checkpointed receipts when active pruning is enabled. |
 | `retention.retired_generation_days` | — | `7` | Days the log and receipts of a closed generation stay after its last token and retry could arrive. |
 | `schedule.collaboration_prune` | — | `dailyAt:03:40` | The schedule of `vaulter:collaboration:prune` (same grammar and `vaulter.schedule.enabled` switch as the core schedule). |
 
@@ -405,6 +407,14 @@ the flag outlives the module's activation and appends answer `503` until then (`
 (`hub.token_ttl` + the retry horizon + `retention.retired_generation_days`); it is scheduled daily, see
 `schedule.collaboration_prune`.
 
+Before enabling `receipts.prune_enabled`, upgrade all protocol-2 clients, hubs and custom ID generators
+(including `newId: uuidV4`) to UUIDv7. Drain queued UUIDv4 edits and call `prepare()` again for pending
+host review requests created before the upgrade. The command can then prune checkpointed receipts older
+than `receipts.retention_days` in active standard rooms. Strict rooms retain every receipt until retirement.
+After the first deletion in a generation, a missing UUIDv4 or an older UUIDv7 is rejected as
+`receipt_expired`. Disabling pruning leaves this replay protection in force. Migration `000510` refuses
+rollback while any generation has a receipt floor.
+
 ## Operating the hub
 
 The hub's management listener (`/livez`, `/readyz`, `/metrics`, `/stats`, signed `POST /control`) and `SIGTERM` drain are
@@ -610,8 +620,12 @@ envelopes to the source room. Saving a copy leaves the local branch available un
 
 Use `Vaulter\Collaboration\Review\ReviewCheckpoints` as an adapter in the host. Require the current author's
 View and Edit grants plus the host's approval permission. Once the queue is empty, record the request ID
-and a `ReviewTarget(nodeId, generation, sequence, updateId, sha256)` from the last committed receipt.
+and a `ReviewTarget(nodeId, generation, sequence, updateId, sha256, requestId)` from the last committed receipt.
 Keep this target in the authorized host record, never rebuild it from a later room head or a browser selection.
+Call `prepare()` promptly to protect the verified receipt while the request is pending. Reuse the same actor
+and request ID through acceptance. The optional `requestId` distinguishes simultaneous requests by the same
+author for the same receipt. Without it, those requests share one pin. Successful assignment releases the pin.
+Abandoned requests retain their receipts until generation retirement.
 
 1. Call `prepare($actor, $target, deadlineSeconds: 1)` outside transactions. Present the result's `toArray()`
    through `ReviewCheckpointPanel`. A timeout means `waiting`. Keep the request and retry with the same target

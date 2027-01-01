@@ -77,10 +77,11 @@ final readonly class BranchRecovery
         foreach ($envelopes as $envelope) {
             $result = $this->updates->writeLocked(
                 $locked,
-                $cursor,
+                $head,
                 $envelope,
                 baseSeq: $cursor,
                 allowDuplicate: false,
+                headSeq: $cursor,
             );
             $cursor = $result->seq;
             $receipts[] = $result->ack();

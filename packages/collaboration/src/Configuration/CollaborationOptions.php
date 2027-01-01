@@ -19,7 +19,7 @@ use Vaulter\Support\Identity;
 /**
  * The typed reader of the `vaulter-collaboration` configuration root: the transport, the hub (URL, JWT key set and issuer, webhook secret,
  * token lifetime and clock skew), the control channel of revocations, the largest Yjs state a store may write, the protocol 2 limits, the compaction triggers and lease,
- * the drain deadline, flag store and append window, and the retention of closed generations. The room channel prefix
+ * the drain deadline, flag store and append window, and the retention of receipts and closed generations. The room channel prefix
  * is the documents package's ({@see DocumentsOptions::channelPrefix()}): the comment events of a document broadcast on
  * the same channels.
  */
@@ -46,7 +46,7 @@ final readonly class CollaborationOptions implements OptionsFactory
     public static function fromArray(array $config, string $path = 'vaulter-collaboration'): self
     {
         $validator = new ConfigurationValidator;
-        $validator->rejectUnknownKeys($config, ['hub', 'control', 'max_state_bytes', 'mode', 'strict_profile', 'host_yjs_documents', 'limits', 'compaction', 'drain', 'retention', 'schedule'], $path);
+        $validator->rejectUnknownKeys($config, ['hub', 'control', 'max_state_bytes', 'mode', 'strict_profile', 'host_yjs_documents', 'limits', 'compaction', 'drain', 'receipts', 'retention', 'schedule'], $path);
         self::validateHostDocuments($validator, Arr::get($config, 'host_yjs_documents', []), $path.'.host_yjs_documents');
         $section = Arr::get($config, 'hub', []);
         if (!is_array($section)) {
@@ -89,6 +89,18 @@ final readonly class CollaborationOptions implements OptionsFactory
             $validator->add($path.'.drain', 'must be an array');
         } else {
             $validator->rejectUnknownKeys($section, ['restore_deadline', 'cache_store', 'max_append_tx'], $path.'.drain');
+        }
+        $section = Arr::get($config, 'receipts', []);
+        if (!is_array($section)) {
+            $validator->add($path.'.receipts', 'must be an array');
+        } else {
+            $validator->rejectUnknownKeys($section, ['prune_enabled', 'retention_days'], $path.'.receipts');
+            if (array_key_exists('prune_enabled', $section) && !is_bool($section['prune_enabled'])) {
+                $validator->add($path.'.receipts.prune_enabled', 'must be a boolean');
+            }
+            if (array_key_exists('retention_days', $section) && (!is_int($section['retention_days']) || $section['retention_days'] < 1)) {
+                $validator->add($path.'.receipts.retention_days', 'must be a positive integer');
+            }
         }
         $section = Arr::get($config, 'retention', []);
         if (!is_array($section)) {
@@ -321,6 +333,19 @@ final readonly class CollaborationOptions implements OptionsFactory
     public function drainMaxAppendTx(): int
     {
         return $this->positive('vaulter-collaboration.drain.max_append_tx', 5);
+    }
+
+    #[Internal]
+    public function receiptPruningEnabled(): bool
+    {
+        return $this->value('vaulter-collaboration.receipts.prune_enabled', false) === true;
+    }
+
+    /** Minimum age in days for checkpointed receipts of an active standard generation. */
+    #[Internal]
+    public function receiptRetentionDays(): int
+    {
+        return $this->positive('vaulter-collaboration.receipts.retention_days', 90);
     }
 
     /** Days the rows of a closed generation stay once no token or retry of it can arrive any more. */
