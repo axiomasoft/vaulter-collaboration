@@ -22,7 +22,6 @@
   },
   "dependencies": {
     "@hocuspocus/extension-logger": "^4.9.0",
-    "@hocuspocus/extension-throttle": "^4.9.0",
     "@hocuspocus/provider": "^4.9.0",
     "@hocuspocus/server": "^4.9.0",
     "@hocuspocus/transformer": "^4.9.0",

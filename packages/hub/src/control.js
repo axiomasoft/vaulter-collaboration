@@ -314,6 +314,16 @@ export function createControlChannel({
     return true
   }
 
+  // Pub/sub has no replay. Spread catch-up across hubs recovering from the same outage.
+  function recheckAfterGap(source, client) {
+    const timer = setTimeout(() => {
+      if (client === (source === 'redis' ? subscriber : postgres)) {
+        dispatch({ scope: 'global' }, source)
+      }
+    }, 1 + Math.floor(Math.random() * 500))
+    timer.unref?.()
+  }
+
   /** Subscribe to the Redis channel (a client of its own: a subscribed connection serves nothing else). */
   async function subscribe(url = conf.controlRedisUrl) {
     if (typeof url !== 'string' || url === '' || subscriber !== null) {
@@ -333,7 +343,9 @@ export function createControlChannel({
       }
     })
     subscriber.on?.('error', (error) => log.error?.(`Vaulter collab hub: the control subscription failed: ${error?.message ?? error}`))
-    await subscriber.subscribe(CONTROL_CHANNEL)
+    const client = subscriber
+    await client.subscribe(CONTROL_CHANNEL)
+    client.on?.('ready', () => recheckAfterGap('redis', client))
 
     return subscriber
   }
@@ -360,11 +372,13 @@ export function createControlChannel({
   async function subscribePostgres(url = conf.controlPostgresUrl) {
     if (!url || postgres !== null || listenRetry !== null) return
 
+    let hadGap = false
     async function listen() {
       const client = postgresFactory({ connectionString: url, connectionTimeoutMillis: 5000, keepAlive: true })
       postgres = client
       function retry(error) {
         if (postgres !== client) return
+        hadGap = true
         postgres = null
         postgresReady = false
         log.error?.(`Vaulter collab hub: PostgreSQL control subscription lost: ${error?.code ?? 'connection closed'}`)
@@ -383,7 +397,10 @@ export function createControlChannel({
       try {
         await client.connect()
         await client.query(`LISTEN ${POSTGRES_CONTROL_CHANNEL}`)
-        if (postgres === client) postgresReady = true
+        if (postgres !== client) return
+        postgresReady = true
+        if (hadGap) recheckAfterGap('postgres', client)
+        hadGap = false
       } catch (error) {
         retry(error)
       }

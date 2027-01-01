@@ -327,6 +327,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined
   let snapshotPending = false
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  let removeRetryListeners: (() => void) | undefined
   let reconnectAttempts = 0
   const overlayHandlers = new Set<(event: CollaborationOverlayEvent) => void>()
 
@@ -518,9 +519,15 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     }
   }
 
-  function teardown(): void {
+  function cancelReconnect(): void {
     clearTimeout(reconnectTimer)
     reconnectTimer = undefined
+    removeRetryListeners?.()
+    removeRetryListeners = undefined
+  }
+
+  function teardown(): void {
+    cancelReconnect()
     clearTimeout(seenTimer)
     seenTimer = undefined
     for (const stop of stopWatchers) {
@@ -565,8 +572,9 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     const updates = queueFor(resolved.generation)
     const activeDoc = doc.value
 
-    if (live.connected.value && lastSyncedAt === null) {
-      lastSyncedAt = new Date().toISOString()
+    if (live.connected.value) {
+      reconnectAttempts = 0
+      lastSyncedAt ??= new Date().toISOString()
     }
 
     function scheduleSeen(): void {
@@ -711,11 +719,12 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
     }
 
     if (end === 'connection_failed') {
-      // Exhausted network retries leave the same-generation queue intact for a manual reconnect.
+      // Keep pending edits queued and pause writes until the replacement grant arrives.
       if (issue) stopIncompatibleSession()
       else refused.value = true
       error.value = issue ?? new CollaborationCompatibilityError('hub_unavailable')
       refreshStatus()
+      if (!issue) scheduleRejoin(1000, true)
       return
     }
     if (end === 'store_refused' || end === 'document_gone' || end === 'too_large') {
@@ -730,11 +739,45 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
       return
     }
 
+    function scheduleRejoin(initialDelay: number, wakeOnRecovery: boolean, retryAfterSeconds = 0): void {
+      if (mine !== generation) return
+      // Reserve room for up to 20% jitter even at the 30s cap.
+      const base = Math.min(25_000, initialDelay * 2 ** Math.min(reconnectAttempts++, 7))
+      const delay = Math.max(retryAfterSeconds * 1000, base + Math.floor(Math.random() * base * 0.2))
+      reconnectTimer = setTimeout(rejoin, delay)
+      if (!wakeOnRecovery || typeof window === 'undefined' || typeof document === 'undefined') return
+
+      function onVisible(): void {
+        if (document.visibilityState === 'visible') void rejoin()
+      }
+      window.addEventListener('online', rejoin)
+      document.addEventListener('visibilitychange', onVisible)
+      removeRetryListeners = () => {
+        window.removeEventListener('online', rejoin)
+        document.removeEventListener('visibilitychange', onVisible)
+      }
+    }
+
     async function rejoin(): Promise<void> {
       if (mine !== generation) return
+      cancelReconnect()
+      let grant: ResolvedCollaborationSession | null
       try {
-        const grant = await resolveSession(mine)
-        if (grant === null) return
+        grant = await resolveSession(mine)
+      } catch (caught) {
+        // resolveSession already surfaced the error and handled access/compatibility refusals.
+        if (mine !== generation || caught instanceof CollaborationCompatibilityError) return
+        const failure = caught as { status?: number, retryAfterSeconds?: number | null, name?: string }
+        const status = failure?.status
+        const network = (status === undefined || status === 0) && failure?.name !== 'AbortError'
+        if (network || status === 429 || (status !== undefined && status >= 500 && status < 600)) {
+          const retryAfter = failure?.retryAfterSeconds ?? 0
+          scheduleRejoin(1000, retryAfter <= 0, retryAfter)
+        }
+        return
+      }
+      if (grant === null || mine !== generation) return
+      try {
         const resolved = grant.session
         const epochReset = freshDocPending.value
         const generationChanged = resolved.generation !== previousGeneration
@@ -751,8 +794,7 @@ export function useCollaboration(nodeId: NodeId, options: UseCollaborationOption
 
     if (end === 'draining' || end === 'rate_limited' || end === 'handoff') {
       const initialDelay = end === 'rate_limited' ? 2000 : end === 'handoff' ? 250 : 1000
-      const delay = Math.min(30_000, initialDelay * 2 ** Math.min(reconnectAttempts++, 7))
-      reconnectTimer = setTimeout(() => { void rejoin() }, delay)
+      scheduleRejoin(initialDelay, false)
     } else {
       void rejoin()
     }

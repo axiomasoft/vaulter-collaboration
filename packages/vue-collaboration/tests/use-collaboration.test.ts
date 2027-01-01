@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import { watch } from 'vue'
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protocols/awareness'
@@ -105,6 +105,129 @@ describe('openCollaborationTransport', () => {
 
 // ─── useCollaboration ─────────────────────────────────────────────────────
 
+describe('automatic session recovery', () => {
+  const token = vi.fn()
+  let first: ReturnType<typeof fakeProvider>
+  let second: ReturnType<typeof fakeProvider>
+  let vm: ReturnType<typeof collaboration>
+
+  beforeEach(async () => {
+    vi.useFakeTimers()
+    first = fakeProvider()
+    second = fakeProvider()
+    token.mockReset().mockResolvedValue(hocuspocusSession())
+    const factory = vi.fn().mockReturnValueOnce(first.handle).mockReturnValue(second.handle)
+    vm = collaboration(token, { providers: { createHocuspocusProvider: factory } })
+    await vm.connect()
+    vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  })
+
+  afterEach(() => {
+    vm.dispose()
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  it.each([['handoff', 275], ['draining', 1100], ['rate_limited', 2200], ['connection_failed', 1100]] as const)(
+    'adds jitter after %s and retains the room document', async (end, delay) => {
+      const doc = vm.doc.value
+      first.end(end)
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(token).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(token).toHaveBeenCalledTimes(2)
+      expect(vm.doc.value).toBe(doc)
+      expect(vm.readOnly.value).toBe(false)
+      expect(vm.error.value).toBeNull()
+    },
+  )
+
+  it.each([new TypeError('offline'), { status: 429 }, { status: 503 }])(
+    'backs off across failed renewals and recovers after %o', async failure => {
+      token.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+      first.end('token_expired')
+      await vi.advanceTimersByTimeAsync(1099)
+      expect(token).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2200)
+      expect(token).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(token).toHaveBeenCalledTimes(4)
+      second.setConnected(true)
+      expect(vm.connected.value).toBe(true)
+      expect(vm.error.value).toBeNull()
+    },
+  )
+
+  it('honors Retry-After beyond the local cap even when back online', async () => {
+    token.mockRejectedValueOnce({ status: 429, retryAfterSeconds: 45 })
+    first.end('token_expired')
+    await flush()
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(44_999)
+    expect(token).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(token).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['online', 'visibilitychange'])('retries once on %s and cancels the timer', async event => {
+    first.end('connection_failed')
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(token).toHaveBeenCalledOnce()
+    visibility.mockReturnValue('visible')
+    const target = event === 'online' ? window : document
+    target.dispatchEvent(new Event(event))
+    expect(token).toHaveBeenCalledTimes(2)
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(token).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['disconnect', 'dispose'] as const)('cancels pending recovery on %s', async stop => {
+    const removeOnline = vi.spyOn(window, 'removeEventListener')
+    const removeVisibility = vi.spyOn(document, 'removeEventListener')
+    first.end('connection_failed')
+    vm[stop]()
+    expect(removeOnline).toHaveBeenCalledWith('online', expect.any(Function))
+    expect(removeVisibility).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+    window.dispatchEvent(new Event('online'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(token).toHaveBeenCalledOnce()
+  })
+
+  it('does not reschedule a renewal that fails after disconnect', async () => {
+    token.mockRejectedValueOnce(new TypeError('offline'))
+    first.end('token_expired')
+    vm.disconnect()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(token).toHaveBeenCalledTimes(2)
+    expect(vm.error.value).toBeNull()
+  })
+
+  it.each(['compatibility', 'store_refused', 'too_large', 'document_gone'] as const)(
+    'stops permanently on %s', async end => {
+      if (end === 'compatibility') first.say({ t: 'status', profile: 'strict' })
+      else first.end(end)
+      window.dispatchEvent(new Event('online'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(token).toHaveBeenCalledOnce()
+      expect(vm.readOnly.value).toBe(true)
+    },
+  )
+
+  it.each([401, 403, 404])('stops when the grant request returns %i', async status => {
+    token.mockRejectedValueOnce({ status })
+    first.end('connection_failed')
+    await vi.advanceTimersByTimeAsync(1100)
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(token).toHaveBeenCalledTimes(2)
+    expect(vm.readOnly.value).toBe(true)
+  })
+})
+
 describe('useCollaboration', () => {
   it('restores a retired draft after reload within its IndexedDB identity and clears it on forbidden', async () => {
     vi.stubGlobal('indexedDB', new IDBFactory())
@@ -178,28 +301,6 @@ describe('useCollaboration', () => {
     expect(vm.status.value).toBe('error')
     expect(vm.readOnly.value).toBe(true)
     vm.dispose()
-  })
-
-  it.each([['handoff', 250], ['draining', 1000], ['rate_limited', 2000]] as const)('delays a %s reconnect and retains the room document', async (end, delay) => {
-    vi.useFakeTimers()
-    const first = fakeProvider()
-    const second = fakeProvider()
-    const token = vi.fn().mockResolvedValue(hocuspocusSession())
-    const factory = vi.fn().mockReturnValueOnce(first.handle).mockReturnValueOnce(second.handle)
-    const vm = collaboration(token, { providers: { createHocuspocusProvider: factory } })
-    try {
-      await vm.connect()
-      const doc = vm.doc.value
-      first.end(end)
-      await vi.advanceTimersByTimeAsync(delay - 1)
-      expect(token).toHaveBeenCalledOnce()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(token).toHaveBeenCalledTimes(2)
-      expect(vm.doc.value).toBe(doc)
-    } finally {
-      vm.dispose()
-      vi.useRealTimers()
-    }
   })
 
   it('keeps a strict writer read-only until its allocated Yjs id is bound and reuses the writer session', async () => {

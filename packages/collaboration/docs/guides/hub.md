@@ -163,9 +163,9 @@ Checked before anything is decoded; a refusal is counted in `collab_limit_reject
 | --- | --- | --- |
 | `VAULTER_COLLAB_ALLOWED_ORIGINS` | *(empty)* | **CSWSH defence.** Comma-separated list of EXACT browser origins allowed to connect. **Required in production** (the hub refuses to boot without it). `*` allows any (dev only). A non-browser client (no `Origin`) is always allowed — it is not a CSWSH vector and is still gated by the auth call. |
 | `VAULTER_COLLAB_MAX_PAYLOAD_BYTES` | `16778240` (`MAX_DOCUMENT_BYTES` + 1 KiB) | Max WebSocket frame size (the `ws` default of 100 MiB is never used). It must hold the largest message the limits permit — a sync step 2 of a whole document or the longest envelope — so a smaller value stops the hub at start. |
-| `VAULTER_COLLAB_THROTTLE` | `15` | Per-IP connection attempts allowed before a temporary ban. |
-| `VAULTER_COLLAB_THROTTLE_SECONDS` | `60` | Window (seconds) the attempts are counted over. |
-| `VAULTER_COLLAB_BAN_TIME` | `5` | Ban duration (minutes) after the throttle is exceeded. |
+| `VAULTER_COLLAB_THROTTLE` | `15` | Failed authentications per IP that trigger a ban. The connection limit is 10 times this value. |
+| `VAULTER_COLLAB_THROTTLE_SECONDS` | `60` | Fixed window in seconds for both per-IP counters. |
+| `VAULTER_COLLAB_BAN_TIME` | `5` | Ban duration in minutes when the failure threshold is reached. |
 
 ### Revocation
 
@@ -265,10 +265,14 @@ Give your orchestrator a grace period above the total bounded shutdown (`25s` fl
 - **Never expose the WebSocket port (1234) directly to the internet, nor the management port (1235) at all.** Bind the
   WebSocket port to the host loopback / your private network and reach it only through the reverse proxy; scrape `/metrics`
   from the private network only.
-- **The per-IP throttle trusts proxy headers — the proxy MUST set them.** The Throttle extension derives the client IP from
-  `X-Real-IP` / `X-Forwarded-For`, falling back to the socket address. A client that reaches the hub directly can forge those
-  headers and bypass the handshake-flood ban entirely. So the reverse proxy must **overwrite** (not append) both headers
-  with the real client address, and the hub must not be reachable except through it.
+- **Overwrite both client IP headers at the proxy.** The hub uses a valid `X-Real-IP`, then the first address in
+  `X-Forwarded-For`, then the socket peer address. In production it warns once if neither header supplies a usable IP.
+  Without these headers, clients behind the same proxy share its limits. Direct clients can forge headers, so restrict
+  access to the proxy.
+- **Connection attempts and authentication failures have separate limits per IP on each hub.** By default, the hub
+  allows 150 connection attempts per 60-second window and refuses excess attempts until the window resets. Only
+  failed authentications (missing, malformed, expired or denied credentials) count toward the five-minute ban,
+  which starts at 15 failures in the window. Successful reconnects count only toward the connection limit.
 
 - **Presence names the verified user.** Each awareness state a connection sends reaches every peer, so the hub sets its
   `user.id` and `user.type` to the principal the backend verified for the connection (the room token's `sub` and
@@ -290,7 +294,7 @@ location /collab/ {
     proxy_set_header X-Forwarded-Proto $scheme;
     # OVERWRITE the client IP so a forged X-Real-IP / X-Forwarded-For can't defeat the throttle.
     proxy_set_header X-Real-IP $remote_addr;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-For $remote_addr;
     proxy_read_timeout 75s;   # > the hub heartbeat, but finite
 }
 ```

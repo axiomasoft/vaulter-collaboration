@@ -32,6 +32,10 @@ export { isWriteMessage }
 //       took it from its client (or made it) appends it;
 //   (d) sync step 1/2 and y-protocols updates: never appended and never acknowledged — a client
 //       repeats an unacknowledged update as an envelope with the same update_id.
+// A standard envelope can depend on sync-only structs. The live room also holds other writers'
+// uncommitted changes, so a diff against committed state could append unrelated edits under the
+// sender's token. Keep the hashed envelope intact. Compaction refuses the log until the missing
+// dependencies are committed.
 //
 // A room is loaded from its log: the checkpoint and the committed tail (C, H] replayed in seq
 // order. A generation without checkpoint and without log is seeded once from the document's JSON:
@@ -448,6 +452,7 @@ export function createPersistence({
   const strictState = { casAttempts: 0, baseMovedRetries: 0, handoffs4412: 0 }
   const handoffClosed = new WeakSet()
   let observeCatchUp = null
+  let onPermissionsStale = null
   let tracing = null
   let stopPromise = null
   const strictBackend = {
@@ -565,6 +570,7 @@ export function createPersistence({
         // A commit proves the backend speaks protocol 2 again.
         protocolCompatible()
 
+        if (ack.permissions_stale === true) onPermissionsStale?.(entry.connections)
         for (const connection of entry.connections) {
           send(connection, { t: 'ack', id: entry.clientId, seq: ack.seq, g: ack.generation ?? entry.generation })
         }
@@ -1314,6 +1320,7 @@ export function createPersistence({
           ? withTraceparent(traceparent, submit, 'hub.strict.update', { 'vaulter.collab.update_id': id })
           : withoutTraceContext(submit))
         if (rooms.get(documentName) !== room) return
+        if (ack.permissions_stale === true) onPermissionsStale?.([connection])
         send(connection, { t: 'ack', id, g: ack.generation, seq: ack.seq, h: ack.sha256 })
       } catch (failure) {
         // A delayed rejection belongs to the old room instance only.
@@ -1797,6 +1804,7 @@ export function createPersistence({
       if (room?.strict) return strictRooms.close(room.strict)
     },
     strictStats: () => ({ ...strictState, queueDepth: strictRooms.queueDepth() }),
+    setPermissionsStaleObserver: (fn) => { onPermissionsStale = fn },
     setCatchUpObserver: (fn) => { observeCatchUp = typeof fn === 'function' ? fn : null },
     ledger,
     limits: limit,
