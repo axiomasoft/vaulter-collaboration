@@ -7,6 +7,9 @@ use Illuminate\Contracts\Redis\Factory;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Request;
 use Illuminate\Redis\Connections\Connection;
+use Illuminate\Redis\Connections\PhpRedisClusterConnection;
+use Illuminate\Redis\Connections\PhpRedisConnection;
+use Illuminate\Redis\Connections\PredisConnection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -245,16 +248,75 @@ it('signs the payload of a PostgreSQL control notification', function (): void {
         ->and($signed['signature'])->toBe(CollaborationCallResolver::signature($body, Hub::WEBHOOK_SECRET, (int) $signed['timestamp']));
 });
 
-it('publishes on the vaulter:collab:control channel of the configured Redis connection', function (): void {
+it('publishes on the unprefixed vaulter:collab:control channel of the configured Redis connection', function (): void {
     config()->set('vaulter-collaboration.control.redis.connection', 'control');
     $connection = Mockery::mock(Connection::class);
-    $connection->shouldReceive('command')->once()->with('publish', [RedisControlTransport::CHANNEL, '{"v":1}']);
+    $connection->shouldReceive('command')->once()->with('rawCommand', ['PUBLISH', RedisControlTransport::CHANNEL, '{"v":1}'])->andReturn(1);
     $redis = Mockery::mock(Factory::class);
     $redis->shouldReceive('connection')->once()->with('control')->andReturn($connection);
+    $metrics = new FakeMetricsRecorder;
 
-    new RedisControlTransport($redis, app(CollaborationOptions::class))->publish('{"v":1}');
+    new RedisControlTransport($redis, app(CollaborationOptions::class), $metrics)->publish('{"v":1}');
 
-    expect(RedisControlTransport::CHANNEL)->toBe('vaulter:collab:control');
+    expect(RedisControlTransport::CHANNEL)->toBe('vaulter:collab:control')
+        ->and($metrics->emissions())->toBe([]);
+});
+
+it('bypasses Redis key prefixes across phpredis, cluster, and predis connections', function (): void {
+    config()->set('vaulter-collaboration.control.redis.connection', 'control');
+    $metrics = new FakeMetricsRecorder;
+
+    $phpRedis = Mockery::mock(PhpRedisConnection::class);
+    $phpRedis->shouldReceive('executeRaw')->once()->with(['PUBLISH', RedisControlTransport::CHANNEL, '{"v":1}'])->andReturn(1);
+    $redis = Mockery::mock(Factory::class);
+    $redis->shouldReceive('connection')->once()->with('control')->andReturn($phpRedis);
+    new RedisControlTransport($redis, app(CollaborationOptions::class), $metrics)->publish('{"v":1}');
+
+    $cluster = Mockery::mock(PhpRedisClusterConnection::class);
+    $cluster->shouldReceive('command')->once()->with('rawCommand', [RedisControlTransport::CHANNEL, 'PUBLISH', RedisControlTransport::CHANNEL, '{"v":1}'])->andReturn(1);
+    $clusterFactory = Mockery::mock(Factory::class);
+    $clusterFactory->shouldReceive('connection')->once()->with('control')->andReturn($cluster);
+    new RedisControlTransport($clusterFactory, app(CollaborationOptions::class), $metrics)->publish('{"v":1}');
+
+    $predis = Mockery::mock(PredisConnection::class);
+    $predis->shouldReceive('command')->once()->with('executeRaw', [['PUBLISH', RedisControlTransport::CHANNEL, '{"v":1}']])->andReturn(1);
+    $predisFactory = Mockery::mock(Factory::class);
+    $predisFactory->shouldReceive('connection')->once()->with('control')->andReturn($predis);
+    new RedisControlTransport($predisFactory, app(CollaborationOptions::class), $metrics)->publish('{"v":1}');
+
+    expect($metrics->emissions())->toBe([]);
+});
+
+it('logs a warning and increments a metric when Redis PUBLISH reports zero subscribers', function (): void {
+    config()->set('vaulter-collaboration.control.redis.connection', 'control');
+    Log::spy();
+    $connection = Mockery::mock(Connection::class);
+    $connection->shouldReceive('command')->once()->with('rawCommand', ['PUBLISH', RedisControlTransport::CHANNEL, '{"v":1}'])->andReturn(0);
+    $redis = Mockery::mock(Factory::class);
+    $redis->shouldReceive('connection')->once()->with('control')->andReturn($connection);
+    $metrics = new FakeMetricsRecorder;
+
+    new RedisControlTransport($redis, app(CollaborationOptions::class), $metrics)->publish('{"v":1}');
+
+    Log::shouldHaveReceived('warning')->once();
+    $metrics->assertCounter('vaulter_collab_control_no_subscribers_total', ['transport' => 'redis']);
+});
+
+it('probes Redis control channel subscribers using PUBSUB NUMSUB for list and map shapes', function (): void {
+    config()->set('vaulter-collaboration.control.redis.connection', 'control');
+    $listConnection = Mockery::mock(Connection::class);
+    $listConnection->shouldReceive('command')->once()->with('rawCommand', ['PUBSUB', 'NUMSUB', RedisControlTransport::CHANNEL])->andReturn([RedisControlTransport::CHANNEL, 2]);
+    $listFactory = Mockery::mock(Factory::class);
+    $listFactory->shouldReceive('connection')->once()->with('control')->andReturn($listConnection);
+
+    $mapConnection = Mockery::mock(Connection::class);
+    $mapConnection->shouldReceive('command')->once()->with('rawCommand', ['PUBSUB', 'NUMSUB', RedisControlTransport::CHANNEL])->andReturn([RedisControlTransport::CHANNEL => '3']);
+    $mapFactory = Mockery::mock(Factory::class);
+    $mapFactory->shouldReceive('connection')->once()->with('control')->andReturn($mapConnection);
+
+    $metrics = new FakeMetricsRecorder;
+    expect(new RedisControlTransport($listFactory, app(CollaborationOptions::class), $metrics)->subscriberCount())->toBe(2)
+        ->and(new RedisControlTransport($mapFactory, app(CollaborationOptions::class), $metrics)->subscriberCount())->toBe(3);
 });
 
 it('posts a signed message to every hub, and fails after trying them all when one refuses', function (): void {
