@@ -45,7 +45,8 @@ return new class extends VaulterMigration
             $grammar = $db->getQueryGrammar();
             $index = $grammar->wrap($name);
             if ($this->indexValid($grammar->wrapTable($receipts), $index) !== null) {
-                $db->statement("DROP INDEX CONCURRENTLY IF EXISTS {$index}");
+                $concurrent = $db->transactionLevel() === 0 ? 'CONCURRENTLY ' : '';
+                $db->statement("DROP INDEX {$concurrent}IF EXISTS {$index}");
             }
 
             return;
