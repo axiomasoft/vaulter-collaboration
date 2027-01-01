@@ -201,15 +201,7 @@ final readonly class UpdateLog
      */
     public function snapshot(int|string $nodeId, int $generation): LogSnapshot
     {
-        return $this->database->transaction(function () use ($nodeId, $generation): LogSnapshot {
-            $locked = $this->state->lock($nodeId);
-            if ($locked->trashed) {
-                throw NodeNotFoundException::forId($nodeId);
-            }
-            $this->rooms->assertGeneration($locked, $generation);
-
-            return $this->read($locked);
-        });
+        return $this->database->transaction(fn (): LogSnapshot => $this->read($this->lockCurrent($nodeId, $generation)));
     }
 
     /**
@@ -220,12 +212,30 @@ final readonly class UpdateLog
      */
     public function cursor(int|string $nodeId, int $generation): CommittedCursor
     {
-        return CommittedCursor::fromSnapshot($this->snapshot($nodeId, $generation));
+        return $this->database->transaction(function () use ($nodeId, $generation): CommittedCursor {
+            $locked = $this->lockCurrent($nodeId, $generation);
+            $this->rooms->protocol($locked);
+            $head = $this->rooms->head($locked);
+
+            return new CommittedCursor($locked->stateVersion, $locked->generation, $head->headSeq ?? 0, $head->checkpointSeq ?? 0);
+        });
+    }
+
+    private function lockCurrent(int|string $nodeId, int $generation): LockedDocumentState
+    {
+        $locked = $this->state->lock($nodeId);
+        if ($locked->trashed) {
+            throw NodeNotFoundException::forId($nodeId);
+        }
+        $this->rooms->assertGeneration($locked, $generation);
+
+        return $locked;
     }
 
     /**
      * The checkpoint and the committed tail (C, H] of the locked document's current generation, read in the caller's
      * transaction, which took `$locked` with CollaborativeState::lock() (the compaction lease reads it so).
+     * An incremental reader already at or past the checkpoint needs only the tail.
      *
      * @throws CollaborationEpochMismatchException the generation was retired
      */
@@ -236,6 +246,13 @@ final readonly class UpdateLog
         $head = $this->rooms->head($locked);
         $checkpointSeq = $head->checkpointSeq ?? 0;
         $headSeq = $head->headSeq ?? 0;
+        $state = null;
+        if ($afterSeq === null || $afterSeq < $checkpointSeq) {
+            // Older documents releases include the payload in the lock token.
+            /** @var object{content: array<string, mixed>, collabState: ?string} $state */
+            $state = method_exists($this->state, 'loadState') ? $this->state->loadState($locked) : $locked;
+        }
+
         $query = $this->table('collaboration_updates')
             ->where('document_id', Identity::key($locked->documentId))
             ->where('generation', $locked->generation)
@@ -265,8 +282,8 @@ final readonly class UpdateLog
             stateVersion: $locked->stateVersion,
             type: $locked->type,
             schemaVersion: $locked->schemaVersion,
-            content: $locked->content,
-            checkpoint: $afterSeq === null || $afterSeq < $checkpointSeq ? $locked->collabState : null,
+            content: $state?->content,
+            checkpoint: $state?->collabState,
             checkpointSeq: $checkpointSeq,
             headSeq: $headSeq,
             tail: $tail,

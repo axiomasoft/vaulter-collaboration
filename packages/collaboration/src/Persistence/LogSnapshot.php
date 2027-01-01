@@ -12,6 +12,7 @@ use Vaulter\Documents\State\CollaborationStateBinding;
  * document's binary checkpoint (null before the first one), the log sequence it covers (C), the head (H) and the
  * committed updates (C, H] in order, their payload base64 as stored. The type, schema version and stored JSON come from
  * the same locked row as the state version, so a seed before the first checkpoint matches the version it is reported with.
+ * Incremental reads at or beyond C omit both the JSON and the binary checkpoint and return only the requested tail.
  */
 #[Api]
 final readonly class LogSnapshot
