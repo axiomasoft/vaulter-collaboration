@@ -244,8 +244,10 @@ document.
 
 ## The hub protocol (server-to-server)
 
-The hub endpoints live under `{prefix}/v1/collaboration/hub/` on their own middleware stack (`routes.middleware.hub`,
-`throttle:vaulter-public`) and carry no Laravel auth middleware. Every call must speak **protocol 2** — the header
+The hub endpoints live under `{prefix}/v1/collaboration/hub/` on their own middleware stack (`routes.middleware.hub`)
+and carry no Laravel auth middleware. A signed call is never rate-limited, because one hub is one IP that carries every
+room; a call that fails the signature check spends the per-IP `vaulter-public` rate. Keep host throttles such as
+`throttle:api` out of this stack for the same reason. Every call must speak **protocol 2** — the header
 `X-Vaulter-Collab-Protocol: 2`; anything else is `409 collaboration_protocol_mismatch` before the body is read — and
 every answer repeats it. They exist only while the module is active.
 

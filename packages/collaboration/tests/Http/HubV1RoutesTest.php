@@ -89,13 +89,13 @@ it('does not take a user session for a hub call, and the session routes are not 
 
     $hub = Router::getRoutes()->getByName('vaulter.v1.collaboration.hub.append');
     $content = Router::getRoutes()->getByName('vaulter.v1.documents.content.update');
-    expect($hub->middleware())->toContain('throttle:vaulter-public')
+    expect($hub->middleware())->not->toContain('throttle:vaulter-public')
         ->and($hub->gatherMiddleware())->toContain(ResolveCollaborationCall::class)
         ->and($content->gatherMiddleware())->not->toContain(ResolveCollaborationCall::class)
         ->and($content->gatherMiddleware())->not->toContain('throttle:vaulter-public');
 });
 
-it('rate-limits the hub like the other public surface and names it for the metrics', function (): void {
+it('names the hub routes for the metrics', function (): void {
     expect(app(VaulterThrottledRouteMap::class)->routeFor('vaulter.v1.collaboration.hub.append'))->toBe('collab.append')
         ->and(app(VaulterThrottledRouteMap::class)->routeFor('vaulter.v1.collaboration.hub.authenticate'))->toBe('collab.authenticate')
         ->and(app(VaulterThrottledRouteMap::class)->routeFor('vaulter.v1.collaboration.hub.store'))->toBeNull()
