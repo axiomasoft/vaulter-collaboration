@@ -50,7 +50,57 @@ afterEach(() => {
 })
 
 describe('Recovery across superseded or incompatible renewals', () => {
-  it.each([401, 403, 404])('ignores a stale %i but clears pending and stored edits on current denial', async (status) => {
+  it.each(['1', '2'])('preserves edits on 401 and restores only for the original actor (returning sub %s)', async (sub) => {
+    storage()
+    const grant = (sub: string) => hocuspocusSession({
+      token: `e30.${btoa(JSON.stringify({ sub, sub_type: 'user' }))}.signature`,
+    })
+    const expired = Object.assign(new Error('expired'), { status: 401 })
+    const request = vi.fn().mockResolvedValueOnce(grant('1')).mockRejectedValueOnce(expired)
+      .mockResolvedValueOnce(grant(sub))
+    const { vm, edit } = editor(request, true)
+    await vm.connect()
+    edit('private edit')
+    const shown = vi.fn()
+    const stop = watch(vm.draft, shown, { flush: 'sync' })
+    await expect(vm.connect()).rejects.toBe(expired)
+    stop()
+    expect(shown).not.toHaveBeenCalled()
+    expect(vm.readOnly.value).toBe(true)
+    expect(vm.issue.value).toBe('reauthentication_required')
+    await vi.waitFor(async () => expect(await storedTexts()).toEqual(['private edit']))
+    expect(vm.draft.value).toBeNull()
+
+    await vm.connect()
+    expect(vm.issue.value).toBeNull()
+    expect(vm.readOnly.value).toBe(false)
+    expect(vm.doc.value.getText('t').toString()).toBe('')
+    if (sub === '1') {
+      await vi.waitFor(() => expect(inspectDraft(vm.draft.value!).text).toBe('private edit'))
+    } else {
+      await vi.waitFor(async () => expect(await storedTexts()).toEqual([]))
+      expect(vm.draft.value).toBeNull()
+    }
+  })
+
+  it('ignores a stale 401 after a newer grant', async () => {
+    let reject!: (error: Error) => void
+    const request = vi.fn().mockResolvedValueOnce(writable)
+      .mockReturnValueOnce(new Promise((_, no) => { reject = no }))
+      .mockResolvedValue(writable)
+    const { vm, hubs, edit } = editor(request)
+    await vm.connect()
+    edit('still editing')
+    hubs[0].end('token_expired')
+    await vm.connect()
+    reject(Object.assign(new Error('expired'), { status: 401 }))
+    await flush()
+    expect(vm.issue.value).toBeNull()
+    expect(vm.readOnly.value).toBe(false)
+    expect(vm.doc.value.getText('t').toString()).toBe('still editing')
+  })
+
+  it.each([403, 404])('ignores a stale %i but clears pending and stored edits on current denial', async (status) => {
     storage()
     let reject!: (error: Error) => void
     const denied = Object.assign(new Error('denied'), { status })
