@@ -378,7 +378,7 @@ final readonly class RoomOwnership
         }
         $driver = $this->registeredDriver($binding->protocol);
         if ($driver === null
-            || !$driver->supportsState($document->type, $binding->stateFormat, $binding->schemaVersion, $document->collabState !== null, CollaborationMode::Read)) {
+            || !$driver->supportsState($document->type, $binding->stateFormat, $binding->schemaVersion, $document->collabStateSize !== null, CollaborationMode::Read)) {
             throw new CollaborationUnavailableException('unsupported_binding', $document->type);
         }
         $protocol = $driver->version();
