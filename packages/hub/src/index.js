@@ -1,6 +1,5 @@
 import 'dotenv/config'
 import { Server } from '@hocuspocus/server'
-import { Throttle } from '@hocuspocus/extension-throttle'
 import * as backendModule from './backend.js'
 import { config, isOriginAllowed, validateConfig } from './config.js'
 import { createControlChannel } from './control.js'
@@ -28,6 +27,7 @@ import {
   UPDATE_TOO_LARGE,
 } from './rooms.js'
 import { createShutdown } from './shutdown.js'
+import { Throttle } from './throttle.js'
 import { decodeTokenClaims, decodeTokenExpiry, roomTokenClaims } from './tokens.js'
 import { createWorker } from './worker.js'
 import { verifyCurrentRange } from './room-sequencer.js'
@@ -75,19 +75,12 @@ import { verifyCurrentRange } from './room-sequencer.js'
 export { CLIENT_PROTOCOL, DOCUMENT_GONE, DRAINING, EPOCH_CHANGED, FORBIDDEN, TOKEN_EXPIRED }
 
 /**
- * Build the extension chain. Throttle is registered FIRST (the docs require it before any other
- * extension) so handshake-flood protection runs ahead of everything. Redis and Logger are opt-in
+ * Build the extension chain. Throttle is registered first so handshake-flood protection runs ahead of everything. Redis and Logger are opt-in
  * and lazily imported so the default (single-instance) path stays light. The Redis clients are
  * pushed into `redisClients`: /readyz requires them ready.
  */
-async function buildExtensions({ redisClients = [] } = {}) {
-  const extensions = [
-    new Throttle({
-      throttle: config.throttle,
-      consideredSeconds: config.throttleSeconds,
-      banTime: config.banTime,
-    }),
-  ]
+async function buildExtensions({ redisClients = [], throttle = new Throttle(config) } = {}) {
+  const extensions = [throttle]
 
   if (config.redisUrl) {
     // Multi-instance document + awareness sync. ioredis parses the full URL (auth, db, rediss://
@@ -231,7 +224,7 @@ function tokenExpired() {
  * (src/revocation.js) is made with the same backend unless given; `revocationOptions` (clock,
  * timers, sleep, registry) tune the one made here.
  */
-export function createHooks({ documentProjections, backend = backendModule, log = console, persistence = null, draining = () => false, limits = null, revocation = null, revocationOptions = {}, ...options } = {}) {
+export function createHooks({ documentProjections, throttle, backend = backendModule, log = console, persistence = null, draining = () => false, limits = null, revocation = null, revocationOptions = {}, ...options } = {}) {
   const projections = registryFor(documentProjections)
   const limit = limits ?? persistence?.limits ?? createLimits(options.conf ?? config)
   const store = persistence ?? createPersistence({ backend, log, limits: limit, ...options, documentProjections: projections })
@@ -270,12 +263,14 @@ export function createHooks({ documentProjections, backend = backendModule, log 
    * (server-side), and the hub refuses its envelopes. A new room of a tenant at its room limit is
    * refused.
    */
-  async function onAuthenticate({ token, documentName, connection, connectionConfig, requestParameters, requestHeaders }) {
+  async function onAuthenticate(payload) {
+    const { token, documentName, connection, connectionConfig, requestParameters, requestHeaders } = payload
     if (draining()) {
       throw drainingRefusal()
     }
 
     if (!token) {
+      throttle?.failedAuthentication(payload)
       throw new Error('Missing collaboration token')
     }
 
@@ -286,11 +281,13 @@ export function createHooks({ documentProjections, backend = backendModule, log 
     const exp = decodeTokenExpiry(token)
 
     if (exp !== null && exp * 1000 <= Date.now()) {
+      throttle?.failedAuthentication(payload)
       throw tokenExpired()
     }
 
     const claims = roomTokenClaims(token, documentName)
     if (claims === null) {
+      throttle?.failedAuthentication(payload)
       throw new Error('Malformed collaboration token binding')
     }
 
@@ -313,6 +310,10 @@ export function createHooks({ documentProjections, backend = backendModule, log 
       // Hocuspocus sends only the reason to the client. Never forward arbitrary backend details.
       if (result.conflict === backendModule.PROTOCOL_MISMATCH || result.conflict === 'strict_hub_required') {
         throw Object.assign(error, { reason: result.conflict })
+      }
+      // A backend outage or room conflict is not a credential failure.
+      if (!result.conflict && [undefined, 200, 401, 403].includes(result.status)) {
+        throttle?.failedAuthentication(payload)
       }
       throw error
     }
@@ -537,8 +538,9 @@ export function websocketOptions() {
  */
 async function buildServer({ documentProjections, hooks = null, backend = backendModule, draining = () => false, redisClients = [] } = {}) {
   const projections = registryFor(documentProjections)
-  const extensions = await buildExtensions({ redisClients })
-  const serverHooks = hooks ?? createHooks({ documentProjections: projections, backend, draining, redisOrigins: redisExtensionsOf(extensions) })
+  const throttle = new Throttle(config)
+  const extensions = await buildExtensions({ redisClients, throttle })
+  const serverHooks = hooks ?? createHooks({ documentProjections: projections, throttle, backend, draining, redisOrigins: redisExtensionsOf(extensions) })
   const server = new Server({
     name: config.instanceName,
     port: config.port,

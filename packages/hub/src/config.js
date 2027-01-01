@@ -21,7 +21,7 @@
 //                                    largest message the limits permit — a sync step 2 of
 //                                    MAX_DOCUMENT_BYTES or the longest envelope — and defaults to
 //                                    exactly that (16 MiB + 1 KiB with the default limits).
-//   VAULTER_COLLAB_THROTTLE         — per-IP handshake attempts before ban (default 15).
+//   VAULTER_COLLAB_THROTTLE         — failed authentications per IP before ban (default 15). Connections capped at 10× this.
 //   VAULTER_COLLAB_THROTTLE_SECONDS — window the attempts are counted over (default 60).
 //   VAULTER_COLLAB_BAN_TIME         — ban duration in minutes (default 5).
 //
