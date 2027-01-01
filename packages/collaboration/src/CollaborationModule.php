@@ -31,6 +31,7 @@ use Vaulter\Collaboration\Drain\PendingRemovalGuard;
 use Vaulter\Collaboration\Errors\CollaborationProblemDefinitions;
 use Vaulter\Collaboration\Http\Support\CollaborationRouteLabels;
 use Vaulter\Collaboration\Operations\CollaborationOperationPolicies;
+use Vaulter\Collaboration\Persistence\CommandEventType;
 use Vaulter\Collaboration\Persistence\GenerationCloser;
 use Vaulter\Collaboration\Providers\CollaborationRegistrar;
 use Vaulter\Collaboration\Revocation\ControlConsumer;
@@ -85,6 +86,7 @@ final class CollaborationModule implements ExtensionPlugin, GuardsRemoval, WithC
     {
         return new PluginModuleSpec(plugin: self::class, activation: Activation::OptIn,
             routes: [dirname(__DIR__).'/routes/collaboration.php'], translations: ['vaulter-collaboration' => dirname(__DIR__).'/resources/lang'], commands: [PruneGenerationsCommand::class, DrainCommand::class, StatusCommand::class, CheckpointCommand::class], schedules: [CollaborationSchedule::class], bindings: [CollaborationRegistrar::class],
+            events: [CommandEventType::class],
             problems: [CollaborationProblemCodes::class],
             operations: [CollaborationOperationPolicies::class],
             removalGuard: PendingRemovalGuard::class,
