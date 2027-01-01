@@ -171,6 +171,21 @@
                     "type": "boolean",
                     "default": false
                 },
+                "receipts": {
+                    "type": "object",
+                    "properties": {
+                        "prune_enabled": {
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "retention_days": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "default": 90
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "retention": {
                     "type": "object",
                     "properties": {

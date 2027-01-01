@@ -81,6 +81,14 @@ return [
         // than this after it set the flag, so an append that read the flag before it was set has committed by then.
         'max_append_tx' => 5,
     ],
+    'receipts' => [
+        // Enable only after all protocol-2 clients and host ID generators have switched from UUIDv4
+        // to UUIDv7. Once pruning starts, disabling it cannot restore UUIDv4 writes on affected generations.
+        'prune_enabled' => false,
+        // Keep checkpointed standard-room receipts for at least this many days. Strict rooms need exact
+        // receipts for overlapping client clocks throughout the generation.
+        'retention_days' => 90,
+    ],
     'retention' => [
         // Days the log and receipts of a closed generation stay after its last token and retry could still arrive.
         'retired_generation_days' => 7,

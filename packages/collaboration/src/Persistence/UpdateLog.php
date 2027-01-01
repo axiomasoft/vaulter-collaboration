@@ -58,7 +58,7 @@ final readonly class UpdateLog
      * @throws NodeNotFoundException                the node is gone or in the trash, or its drive is being deleted
      * @throws PermissionDeniedException            its drive was archived after the room was opened
      * @throws CollaborationEpochMismatchException  the generation is not the document's current one, or it was retired
-     * @throws CollaborationUpdateMismatchException the claimed hash is wrong, or the id was committed with another payload
+     * @throws CollaborationUpdateMismatchException the hash is wrong, the id conflicts, or it is outside the replay window
      * @throws CollaborationSeedConflictException   a seed over a log that is no longer empty, or over newer JSON
      */
     public function append(int|string $nodeId, UpdateEnvelope $update, ?Closure $authorize = null): AppendResult
@@ -95,7 +95,7 @@ final readonly class UpdateLog
                 throw new RoomWriteConflict('strict_profile_required');
             }
 
-            return $this->writeLocked($locked, $head->headSeq, $update, $baseSeq, receiptOnly: $receiptOnly);
+            return $this->writeLocked($locked, $head, $update, $baseSeq, receiptOnly: $receiptOnly);
         });
     }
 
@@ -111,9 +111,10 @@ final readonly class UpdateLog
      * A command supplies its allocated sequence and disallows receipt replay inside the new command's interval.
      */
     #[Internal]
-    public function writeLocked(LockedDocumentState $locked, int $headSeq, UpdateEnvelope $update, ?int $baseSeq = null, bool $allowDuplicate = true, bool $receiptOnly = false): AppendResult
+    public function writeLocked(LockedDocumentState $locked, Head $head, UpdateEnvelope $update, ?int $baseSeq = null, bool $allowDuplicate = true, bool $receiptOnly = false, ?int $headSeq = null): AppendResult
     {
         $this->rooms->assertGeneration($locked, $update->generation);
+        $headSeq ??= $head->headSeq;
         $sha256 = $this->checkedHash($update);
         $receipt = $this->findReceipt($locked->documentId, $update->generation, $update->updateId, lock: true);
         if ($receipt instanceof Receipt) {
@@ -126,6 +127,7 @@ final readonly class UpdateLog
         if ($receiptOnly) {
             throw new RoomWriteConflict('client_id_conflict');
         }
+        ReceiptRetention::assertFresh($head, $update->updateId);
         if ($baseSeq !== null && $baseSeq !== $headSeq) {
             throw new RoomWriteConflict('base_moved', $baseSeq < $headSeq ? $this->read($locked, $baseSeq) : null);
         }
@@ -273,7 +275,7 @@ final readonly class UpdateLog
         );
     }
 
-    /** The receipt of `$updateId` in the generation, if it was committed. */
+    /** A retained receipt. Absence alone does not prove that the ID was never committed. */
     public function receipt(string $documentId, int $generation, string $updateId): ?Receipt
     {
         return $this->findReceipt($documentId, $generation, $updateId, lock: false);

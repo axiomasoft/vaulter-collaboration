@@ -71,7 +71,7 @@ final readonly class NativeJournal
         if ($head->headSeq !== $base || $checkpoint->coveredThrough !== $base + 1 || $head->checkpointSeq !== $base) {
             throw new RoomWriteConflict('base_moved');
         }
-        $this->updates->writeLocked($document, $base, $update, $base, allowDuplicate: false);
+        $this->updates->writeLocked($document, $head, $update, $base, allowDuplicate: false);
         $outcome = $this->state->publishCheckpoint($document, $checkpoint);
         if (!$outcome->published || $outcome->pending !== null) {
             throw new RoomWriteConflict('checkpoint_moved');

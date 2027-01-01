@@ -12,7 +12,7 @@ import { clientUpdate, envelope, eventually, fakeConnection, quietLog, ROOM, tes
 // under its own id; a plain sync update is not appended at all. In-process Hocuspocus 4.3, a mock
 // backend on a loopback port, no docker.
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 /** The Redis extension's transactions carry the extension instance as their origin (Hocuspocus 4.3). */
 const redisExtension = Object.freeze({ name: 'redis extension (test double)' })
@@ -74,7 +74,7 @@ test('(a) a direct connection\'s change is appended exactly once, origin server,
   const appends = room.mock.appends()
   assert.equal(appends.length, 1)
   assert.equal(appends[0].body.origin, 'server')
-  assert.match(appends[0].body.update_id, UUID)
+  assert.match(appends[0].body.update_id, UUID_V7)
   assert.equal(appends[0].body.generation, 0)
   assert.equal(appends[0].headers.authorization, 'Bearer jwt-server')
   assert.equal(textAfter(room.checkpoint, appends[0].body.payload), 'server edit checkpoint')

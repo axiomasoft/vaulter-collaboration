@@ -55,7 +55,7 @@ export interface EnvelopeQueueOptions {
   maxQueuedBytes?: number
   /** Called after every change of the queue state (enqueue, ack, nack, failure, writes open/stopped). */
   onChange?: () => void
-  /** Update ids (UUID v4 by default). */
+  /** Use UUIDv7 so a new ID can be distinguished from a pruned replay. */
   newId?: () => string
   /** The hex SHA-256 of an update (the built-in digest by default). */
   hash?: (update: Uint8Array) => string
@@ -122,6 +122,12 @@ export function uuidV4(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+/** UUIDv7 keeps 74 random bits and the variant from v4. Its timestamp stays fixed across retries. */
+function updateId(): string {
+  const timestamp = Date.now().toString(16).padStart(12, '0')
+  return `${timestamp.slice(0, 8)}-${timestamp.slice(8)}-7${uuidV4().slice(15)}`
+}
+
 export function toBase64(bytes: Uint8Array): string {
   let binary = ''
   const chunk = 0x8000
@@ -174,7 +180,7 @@ interface QueuedUpdate {
 export function createEnvelopeQueue(options: EnvelopeQueueOptions): EnvelopeQueue {
   const maxUpdates = options.maxQueuedUpdates ?? DEFAULT_MAX_QUEUED_UPDATES
   const maxBytes = options.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES
-  const newId = options.newId ?? uuidV4
+  const newId = options.newId ?? updateId
   const digest = options.hash ?? sha256Hex
   const schedule = options.schedule ?? timers
 

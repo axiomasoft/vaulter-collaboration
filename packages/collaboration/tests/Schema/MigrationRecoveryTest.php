@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Str;
@@ -14,7 +15,7 @@ use Vaulter\Schema\VaulterMigration;
 // MySQL commits DDL implicitly, so these tests need their own schema outside a test transaction.
 uses(CollaborationEnabledTestCase::class, DatabaseMigrations::class);
 
-/** @return array{Closure(): mixed, Closure(): mixed} */
+/** @return array{Closure(): mixed, Closure(): mixed, bool} */
 function collaborationMigrationSteps(string $file): array
 {
     $migration = require __DIR__.'/../../database/migrations/'.$file;
@@ -22,7 +23,7 @@ function collaborationMigrationSteps(string $file): array
         throw new LogicException('Expected a reversible collaboration migration.');
     }
 
-    return [$migration->up(...), $migration->down(...)];
+    return [$migration->up(...), $migration->down(...), $migration->withinTransaction];
 }
 
 it('resumes strict room creation between CREATE TABLE and its remaining keys', function (): void {
@@ -109,4 +110,58 @@ it('resumes a partial tail migration and recomputes only the uncheckpointed byte
     expect($schema->hasColumn($updates, 'payload_raw'))->toBeFalse()
         ->and($schema->hasColumn($heads, 'tail_bytes'))->toBeFalse();
     $up();
+});
+
+it('allows rollback of an unused receipt floor and refuses to discard replay protection after pruning', function (): void {
+    Hub::configure();
+    [$up, $down] = collaborationMigrationSteps('0001_01_01_000510_bound_collaboration_receipts.php');
+    $helpers = app(SchemaHelpers::class);
+    $schema = $helpers->schemaConnection();
+    $heads = $helpers->table('collaboration_heads');
+    $rows = $helpers->dbConnection()->table($heads);
+    $rows->insert(['document_id' => Hub::aggregate(Hub::document())->getKey(), 'generation' => 0]);
+
+    $down();
+    expect($schema->hasColumn($heads, 'receipt_floor'))->toBeFalse();
+    $up();
+    $up();
+    $rows->update(['receipt_floor' => '018bcfe5-6800']);
+    expect($down)->toThrow(RuntimeException::class, 'Cannot drop receipt_floor')
+        ->and($rows->value('receipt_floor'))->toBe('018bcfe5-6800');
+    $rows->delete();
+});
+
+it('builds the pruning index independently and resumes an interrupted concurrent build', function (): void {
+    [$up, $down, $transactional] = collaborationMigrationSteps('0001_01_01_000511_index_collaboration_receipt_pruning.php');
+    expect($transactional)->toBeFalse();
+    [$upFloor, $downFloor] = collaborationMigrationSteps('0001_01_01_000510_bound_collaboration_receipts.php');
+    $helpers = app(SchemaHelpers::class);
+    $db = $helpers->dbConnection();
+    $schema = $helpers->schemaConnection();
+    $receipts = $helpers->table('collaboration_receipts');
+    $name = $receipts.'_prune';
+    $down();
+    $down();
+    $downFloor();
+    $upFloor();
+    expect($schema->hasIndex($receipts, $name))->toBeFalse();
+
+    if ($db->getDriverName() === 'pgsql') {
+        Hub::configure();
+        $db->table($receipts)->insert([
+            'document_id' => Hub::aggregate(Hub::document())->getKey(), 'generation' => 0,
+            'update_id' => (string) Str::uuid(), 'seq' => 1, 'sha256' => hash('sha256', 'seed'),
+        ]);
+        $table = $db->getQueryGrammar()->wrapTable($receipts);
+        $index = $db->getQueryGrammar()->wrap($name);
+        // Fail during the scan, after PostgreSQL has committed the new index's catalog entry.
+        expect(fn (): bool => $db->statement("CREATE INDEX CONCURRENTLY {$index} ON {$table} ((1 / (seq - seq)))"))
+            ->toThrow(QueryException::class, 'division by zero')
+            ->and($db->selectOne('SELECT 1 FROM pg_index WHERE indexrelid = to_regclass(?) AND NOT indisvalid', [$index]))->not->toBeNull();
+    }
+
+    $up();
+    $up();
+    expect(array_column($schema->getIndexes($receipts), 'columns', 'name')[$name])
+        ->toBe(['document_id', 'generation', 'committed_at', 'seq']);
 });

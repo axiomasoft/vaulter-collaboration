@@ -15,9 +15,8 @@ use Vaulter\Exceptions\Contracts\ProblemException;
 use Vaulter\Exceptions\VaulterException;
 
 /**
- * An appended update does not match itself or its id: the sha256 the hub sent is not the hash of the payload, or the
- * update_id already has a receipt of this generation with another payload. Nothing is written; repeating the same
- * request gives the same answer, so the update is dropped, not retried.
+ * The update has an invalid digest, a conflicting receipt or an ID outside the replay window.
+ * This is a terminal refusal. The hub must never acknowledge it as saved.
  */
 #[Api]
 final class CollaborationUpdateMismatchException extends VaulterException implements ProblemException
@@ -30,7 +29,12 @@ final class CollaborationUpdateMismatchException extends VaulterException implem
         parent::__construct(sprintf(
             '[Vaulter] The collaboration update %s was refused: %s. Docs: %s',
             $updateId,
-            $reason === 'hash' ? 'its sha256 is not the hash of its payload' : 'its id was committed with another payload',
+            match ($reason) {
+                'hash' => 'its sha256 is not the hash of its payload',
+                'receipt_expired' => 'its id cannot be verified after receipt pruning',
+                'future_update_id' => 'its id is more than a day ahead of the server',
+                default => 'its id was committed with another payload',
+            },
             self::docs('collaboration-update-mismatch'),
         ));
     }

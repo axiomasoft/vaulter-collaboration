@@ -46,7 +46,7 @@ frontend.
 
 | Concern | Where |
 |---|---|
-| Tables | `v_collaboration_heads`, `v_collaboration_updates`, `v_collaboration_receipts`, `v_collaboration_permission_versions`, `v_collaboration_client_ids`, `v_collaboration_commands` (migrations `0001_01_01_000501` to `…509`, run from `vendor/`, never published); foreign keys point at `v_documents` only |
+| Tables | `v_collaboration_heads`, `v_collaboration_updates`, `v_collaboration_receipts`, `v_collaboration_permission_versions`, `v_collaboration_client_ids`, `v_collaboration_commands` (migrations `0001_01_01_000501` to `…512`, run from `vendor/`, never published). Foreign keys point at `v_documents` only. |
 | Config | `config/vaulter-collaboration.php`, publish tag `vaulter-collaboration-config`: `hub.*` (URL, secrets, `token_ttl` ≤ 300, `clock_skew`), `control.*`, `mode` (`buffered`/`durable`), `strict_profile`, `max_state_bytes`, `limits.*`, `compaction.*`, `drain.*`, `retention.*`, `schedule.*` |
 | Routes | `routes/collaboration.php`: hub protocol 2 under `collaboration/hub/` — `authenticate`, `load`, `append`, `renew`, `recheck`, `compaction/lease`, `checkpoint`, `ownership/*`, `commands/*` — behind `vaulter.module:collaboration` (`POST documents/{node}/collaboration/session` lives in `vaulter-documents`) |
 | Operations | `Vaulter\Collaboration\Diagnostics\CollaborationDiagnostics` (`forDocument`, `pendingSummary`, `flushDocument`) for operator telemetry and explicit checkpoint flush |

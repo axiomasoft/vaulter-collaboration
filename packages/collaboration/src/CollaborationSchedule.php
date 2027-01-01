@@ -11,7 +11,7 @@ use Vaulter\Configuration\ScheduleFrequency;
 use Vaulter\Modules\ModuleSchedule;
 use Vaulter\Providers\SchedulingRegistrar;
 
-/** The prune of closed collaboration generations on the host scheduler. */
+/** The daily prune of closed generations and expired checkpointed receipts on the host scheduler. */
 #[Internal]
 final class CollaborationSchedule implements ModuleSchedule
 {

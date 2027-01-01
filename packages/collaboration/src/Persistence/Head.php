@@ -36,6 +36,7 @@ final readonly class Head
         public int $tailWireBytes,
         public ?Carbon $tailOldestAt,
         public ?Carbon $tailLatestAt,
+        public ?string $receiptFloor,
     ) {}
 
     /** Whether a compaction lease holds the generation at `$now`. */
