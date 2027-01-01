@@ -60,8 +60,6 @@ final class E2eServiceProvider extends ServiceProvider
             'vaulter-drive.access.permission_driver' => 'database',
             'vaulter.ids.strategy' => 'bigint',
             'vaulter.routes.middleware.authenticated' => ['api', E2eActingAs::class],
-            // The stand drives two hubs and bursts faster than the public API default.
-            'vaulter.routes.rate_limits.public' => 6000,
             'vaulter-documents.revisions.checkpoint_interval_seconds' => 0,
         ]);
         if (config('database.default') === 'sqlite') {

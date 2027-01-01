@@ -11,6 +11,7 @@ use Packman\Attributes\Internal;
 use Symfony\Component\HttpFoundation\Response;
 use Vaulter\Collaboration\CollaborationCall;
 use Vaulter\Collaboration\CollaborationCallResolver;
+use Vaulter\Collaboration\Http\Support\RefusedHubCall;
 
 /**
  * Guards the server-to-server endpoints the Node Hocuspocus hub calls
@@ -32,7 +33,7 @@ final class ResolveCollaborationCall
      */
     public const string ATTRIBUTE = 'vaulter_collaboration_call';
 
-    public function __construct(private readonly CollaborationCallResolver $resolver) {}
+    public function __construct(private readonly CollaborationCallResolver $resolver, private readonly RefusedHubCall $refused) {}
 
     /** @param Closure(Request): Response $next */
     public function handle(Request $request, Closure $next): Response
@@ -46,7 +47,18 @@ final class ResolveCollaborationCall
 
         // Answered by the problem renderer as 401 actor_required.
         if (!$call instanceof CollaborationCall) {
-            throw new AuthenticationException('Unauthenticated collaboration call.');
+            // A signed call with an expired or foreign room token still comes from the hub: a plain, final 401 that
+            // spends no rate, so stale tokens never turn into a retryable 429.
+            $signed = $this->resolver->verifyHub(
+                presentedTimestamp: $request->header(CollaborationCallResolver::TIMESTAMP_HEADER),
+                presentedSignature: $request->header(CollaborationCallResolver::SIGNATURE_HEADER),
+                rawBody: $request->getContent(),
+            );
+            if ($signed) {
+                throw new AuthenticationException('Unauthenticated collaboration call.');
+            }
+
+            return $this->refused->refuse($request, 'Unauthenticated collaboration call.');
         }
 
         $request->attributes->set(self::ATTRIBUTE, $call);

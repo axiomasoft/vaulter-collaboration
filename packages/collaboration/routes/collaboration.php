@@ -27,13 +27,14 @@ use Vaulter\Configuration\RoutesOptions;
 | The session endpoint is a user-facing route of a document (it lives under documents/{node}, the
 | URL the documents package reserves for the content of a document). The Hocuspocus hub's
 | server-to-server calls carry a room JWT and a body signature instead of a user session, so they
-| live on their own stack — never on the authenticated one.
+| live on their own stack — never on the authenticated one. They take no request throttle: one hub is one IP
+| that carries every room, so only calls that fail the signature check spend the public rate (RefusedHubCall).
 */
 
 $routes = app(RoutesOptions::class);
 Route::prefix($routes->versionedPrefix())
     ->name('vaulter.v1.')
-    ->middleware([...$routes->hubMiddleware(), 'throttle:vaulter-public', ResolveCollaborationCall::class, TraceCollaborationCall::class])
+    ->middleware([...$routes->hubMiddleware(), ResolveCollaborationCall::class, TraceCollaborationCall::class])
     ->group(static function (): void {
         Route::post('collaboration/hub/authenticate', HubAuthenticateController::class)->name('collaboration.hub.authenticate');
         Route::post('collaboration/hub/load', HubLoadController::class)->name('collaboration.hub.load');
@@ -45,7 +46,7 @@ Route::prefix($routes->versionedPrefix())
 // may carry a whole state).
 Route::prefix($routes->versionedPrefix())
     ->name('vaulter.v1.')
-    ->middleware([...$routes->hubMiddleware(), 'throttle:vaulter-public', LimitHubAppend::class.':'.LimitHubAppend::APPEND, ResolveCollaborationCall::class, TraceCollaborationCall::class])
+    ->middleware([...$routes->hubMiddleware(), LimitHubAppend::class.':'.LimitHubAppend::APPEND, ResolveCollaborationCall::class, TraceCollaborationCall::class])
     ->group(static function (): void {
         Route::post('collaboration/hub/append', HubAppendController::class)->name('collaboration.hub.append');
     });
@@ -54,7 +55,7 @@ Route::prefix($routes->versionedPrefix())
 // authenticates them (no room token); the size gate runs first here too.
 Route::prefix($routes->versionedPrefix())
     ->name('vaulter.v1.')
-    ->middleware([...$routes->hubMiddleware(), 'throttle:vaulter-public'])
+    ->middleware($routes->hubMiddleware())
     ->group(static function (): void {
         Route::post('collaboration/hub/ownership/acquire', HubCommandController::class)
             ->middleware([LimitHubAppend::class, VerifyHubSignature::class])

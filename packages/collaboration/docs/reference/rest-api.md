@@ -2,7 +2,8 @@
 
 ### Hub endpoints (server to server)
 
-The hub's calls use the `hub` stack: `throttle:vaulter-public`, the protocol header and the signature checks below. They are
+The hub's calls use the `hub` stack, the protocol header and the signature checks below. A signed call is never
+rate-limited; an unsigned or wrongly signed one spends the per-IP `vaulter-public` rate (`429 rate_limited` above it). They are
 registered only while the collaboration module is active, never take a user session, and answer refusals as problem+json
 (`401 actor_required` for a call that is not signed). Every call must carry `X-Vaulter-Collab-Protocol: 2`
 (`409 collaboration_protocol_mismatch` otherwise) and every answer repeats it. Room calls require the room JWT **and** the HMAC
