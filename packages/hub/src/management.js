@@ -126,6 +126,7 @@ export function instrumentBackend(backend, { status, onAppend = () => {}, now = 
       }
     },
     leaseCompaction: (args, options) => observed(() => backend.leaseCompaction(args, options)),
+    refuseCompaction: (args, options) => observed(() => backend.refuseCompaction(args, options)),
     publishCheckpoint: (args, options) => observed(() => backend.publishCheckpoint(args, options)),
     renew: (args, options) => observed(() => backend.renew(args, options)),
     recheck: (args, options) => observed(() => backend.recheck(args, options)),

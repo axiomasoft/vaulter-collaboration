@@ -32,6 +32,7 @@ final readonly class LogTables
         'lease_token', 'lease_owner', 'lease_expires_at', 'lease_through_seq', 'drain_requested_at', 'retired_at',
         'profile', 'owner_fence', 'owner_id', 'owner_expires_at',
         'tail_bytes', 'tail_wire_bytes', 'tail_oldest_at', 'tail_latest_at', 'receipt_floor',
+        'compaction_refusal', 'refused_at', 'refusal_count', 'refused_through_seq', 'lease_refused',
     ];
 
     public function __construct(
@@ -187,6 +188,11 @@ final readonly class LogTables
             tailWireBytes: self::int($row->tail_wire_bytes),
             tailOldestAt: self::time($row->tail_oldest_at),
             tailLatestAt: self::time($row->tail_latest_at),
+            compactionRefusal: is_string($row->compaction_refusal) ? $row->compaction_refusal : null,
+            refusedAt: self::time($row->refused_at, 'UTC'),
+            refusalCount: self::int($row->refusal_count),
+            refusedThroughSeq: $row->refused_through_seq === null ? null : self::int($row->refused_through_seq),
+            leaseRefused: in_array($row->lease_refused, [true, 1, '1', 't'], true),
             receiptFloor: $row->receipt_floor === null ? null : Identity::stringify($row->receipt_floor),
         );
     }

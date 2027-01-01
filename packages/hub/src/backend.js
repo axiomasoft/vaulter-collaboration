@@ -221,6 +221,7 @@ export function initHubTracing({ env = process.env, enabled, endpoint, serviceNa
 //   - load         → POST {base}/collaboration/hub/load          (checkpoint + committed tail)
 //   - append       → POST {base}/collaboration/hub/append        (one update; the ledger repeats it)
 //   - leaseCompaction   → POST {base}/collaboration/hub/compaction/lease (the compaction worker)
+//   - refuseCompaction  → POST {base}/collaboration/hub/compaction/refuse (projection loss)
 //   - publishCheckpoint → POST {base}/collaboration/hub/checkpoint       (a merged checkpoint, CAS)
 //   - renew        → POST {base}/collaboration/hub/renew         (a connection's token, by the rights now)
 //   - recheck      → POST {base}/collaboration/hub/recheck       (what connections may do now, after control)
@@ -581,6 +582,13 @@ export async function leaseCompaction({ hubId, max, report = false }, options = 
   const date = Date.parse(header(response, 'Date') ?? '')
 
   return { ok: true, status: response.status, entries, serverTime: Number.isNaN(date) ? null : date, ...(report ? { pending: pendingReport(response) } : {}) }
+}
+
+// Report only the bounded reason and lease identity. Schema errors can include document data.
+export async function refuseCompaction({ document, generation, leaseToken, reason }, options = {}) {
+  const response = await post('compaction/refuse', { document, generation, lease_token: leaseToken, reason }, null, options)
+
+  return response.ok ? { ok: response.body?.recorded === true, status: response.status } : refusal(response)
 }
 
 /** The headers of a lease answer that report what is still due for compaction. */

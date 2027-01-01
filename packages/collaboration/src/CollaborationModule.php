@@ -23,6 +23,7 @@ use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Console\CheckpointCommand;
 use Vaulter\Collaboration\Console\DrainCommand;
 use Vaulter\Collaboration\Console\PruneGenerationsCommand;
+use Vaulter\Collaboration\Console\RecoverRefusedCommand;
 use Vaulter\Collaboration\Console\StatusCommand;
 use Vaulter\Collaboration\Contracts\YjsDocumentTypeExtension;
 use Vaulter\Collaboration\Doctor\CollaborationCheck;
@@ -85,7 +86,7 @@ final class CollaborationModule implements ExtensionPlugin, GuardsRemoval, WithC
     public function moduleRuntime(): PluginModuleSpec
     {
         return new PluginModuleSpec(plugin: self::class, activation: Activation::OptIn,
-            routes: [dirname(__DIR__).'/routes/collaboration.php'], translations: ['vaulter-collaboration' => dirname(__DIR__).'/resources/lang'], commands: [PruneGenerationsCommand::class, DrainCommand::class, StatusCommand::class, CheckpointCommand::class], schedules: [CollaborationSchedule::class], bindings: [CollaborationRegistrar::class],
+            routes: [dirname(__DIR__).'/routes/collaboration.php'], translations: ['vaulter-collaboration' => dirname(__DIR__).'/resources/lang'], commands: [PruneGenerationsCommand::class, DrainCommand::class, StatusCommand::class, CheckpointCommand::class, RecoverRefusedCommand::class], schedules: [CollaborationSchedule::class], bindings: [CollaborationRegistrar::class],
             events: [CommandEventType::class],
             problems: [CollaborationProblemCodes::class],
             operations: [CollaborationOperationPolicies::class],

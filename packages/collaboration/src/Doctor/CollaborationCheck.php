@@ -110,10 +110,7 @@ final readonly class CollaborationCheck implements DoctorCheck
             }
         }
 
-        $lag = $this->compactionLagWarning();
-        if ($lag !== null) {
-            $warnings[] = $lag;
-        }
+        array_push($warnings, ...$this->compactionWarnings());
 
         $redisControl = $this->redisControlWarning();
         if ($redisControl !== null) {
@@ -130,22 +127,34 @@ final readonly class CollaborationCheck implements DoctorCheck
         ];
     }
 
-    /** @return array{0: string, 1: string, 2: string}|null */
-    private function compactionLagWarning(): ?array
+    /** @return list<array{string, string, string}> */
+    private function compactionWarnings(): array
     {
         try {
             $report = $this->diagnostics->pendingSummary(limit: 1);
         } catch (Throwable) {
-            return null;
+            return [];
+        }
+
+        $warnings = [];
+        if ($report->refusedDocuments > 0) {
+            $item = $report->items[0];
+            $warnings[] = [
+                'collaboration.compaction_refused',
+                sprintf('Compaction refused for %d document(s). Document %s generation %d through seq %d reported %s %d time(s), last at %s.',
+                    $report->refusedDocuments, $item['document_id'], $item['generation'], $item['refused_through_seq'],
+                    $item['compaction_refusal'], $item['refusal_count'], $item['refused_at']),
+                'inspect vaulter:collaboration:status and repair the hub schema. Use vaulter:collaboration:recover-refused only to abandon pending edits after export',
+            ];
         }
 
         $maxAge = $this->config->compactionTriggerAge() * 2;
         $staleAge = $report->oldestTailAgeSeconds !== null && $report->oldestTailAgeSeconds > $maxAge;
         if (!$staleAge && $report->expiredLeasesCount === 0) {
-            return null;
+            return $warnings;
         }
 
-        return [
+        $warnings[] = [
             'collaboration.compaction_lag',
             sprintf(
                 'Collaboration compaction is lagging (%d pending document(s), oldest tail age %s, expired leases %d).',
@@ -155,6 +164,8 @@ final readonly class CollaborationCheck implements DoctorCheck
             ),
             'ensure the collaboration hub compaction worker is running and inspect with vaulter:collaboration:status',
         ];
+
+        return $warnings;
     }
 
     /** @return array{0: string, 1: string, 2: string}|null */

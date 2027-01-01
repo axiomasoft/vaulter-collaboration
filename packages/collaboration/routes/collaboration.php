@@ -8,6 +8,7 @@ use Vaulter\Collaboration\Http\Controllers\Collaboration\HubAuthenticateControll
 use Vaulter\Collaboration\Http\Controllers\Collaboration\HubCheckpointController;
 use Vaulter\Collaboration\Http\Controllers\Collaboration\HubCommandController;
 use Vaulter\Collaboration\Http\Controllers\Collaboration\HubCompactionLeaseController;
+use Vaulter\Collaboration\Http\Controllers\Collaboration\HubCompactionRefusalController;
 use Vaulter\Collaboration\Http\Controllers\Collaboration\HubLoadController;
 use Vaulter\Collaboration\Http\Controllers\Collaboration\HubRecheckController;
 use Vaulter\Collaboration\Http\Controllers\Collaboration\HubRenewController;
@@ -75,6 +76,9 @@ Route::prefix($routes->versionedPrefix())
         Route::post('collaboration/hub/compaction/lease', HubCompactionLeaseController::class)
             ->middleware([LimitHubAppend::class, VerifyHubSignature::class])
             ->name('collaboration.hub.compaction.lease');
+        Route::post('collaboration/hub/compaction/refuse', HubCompactionRefusalController::class)
+            ->middleware([LimitHubAppend::class, VerifyHubSignature::class])
+            ->name('collaboration.hub.compaction.refuse');
         Route::post('collaboration/hub/checkpoint', HubCheckpointController::class)
             ->middleware([LimitHubAppend::class.':'.LimitHubAppend::CHECKPOINT, VerifyHubSignature::class])
             ->name('collaboration.hub.checkpoint');

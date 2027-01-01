@@ -15,6 +15,7 @@ use Vaulter\Collaboration\CollaborationSchedule;
 use Vaulter\Collaboration\Console\CheckpointCommand;
 use Vaulter\Collaboration\Console\DrainCommand;
 use Vaulter\Collaboration\Console\PruneGenerationsCommand;
+use Vaulter\Collaboration\Console\RecoverRefusedCommand;
 use Vaulter\Collaboration\Console\StatusCommand;
 use Vaulter\Collaboration\Drain\HubDrainer;
 use Vaulter\Collaboration\Drain\PendingRemovalGuard;
@@ -73,7 +74,7 @@ it('declares an opt-in manifest that needs the documents module', function (): v
         ->and(array_map(realpath(...), $builder->routeFiles()))->toBe([realpath(__DIR__.'/../../routes/collaboration.php')])
         ->and($builder->capabilityProviders())->toBe([])
         ->and(array_values(array_map(static fn (SlotContribution $c): string => $c->key ?? '', array_filter($builder->contributions(), static fn (SlotContribution $c): bool => in_array($c->slot, [CollaborationProtocolDriver::class, PendingStateDrainer::class], true)))))->toBe(['yjs', 'yjs'])
-        ->and($builder->commandClasses())->toBe([PruneGenerationsCommand::class, DrainCommand::class, StatusCommand::class, CheckpointCommand::class])
+        ->and($builder->commandClasses())->toBe([PruneGenerationsCommand::class, DrainCommand::class, StatusCommand::class, CheckpointCommand::class, RecoverRefusedCommand::class])
         ->and($builder->schedules())->toBe([CollaborationSchedule::class])
         // Read statically by vaulter:module:uninstall, also while the module is off.
         ->and($module)->toBeInstanceOf(GuardsRemoval::class)
@@ -134,6 +135,7 @@ it('mounts the session and the hub routes behind the module middleware once it i
             'vaulter.v1.collaboration.hub.load',
             'vaulter.v1.collaboration.hub.append',
             'vaulter.v1.collaboration.hub.compaction.lease',
+            'vaulter.v1.collaboration.hub.compaction.refuse',
             'vaulter.v1.collaboration.hub.checkpoint',
             'vaulter.v1.collaboration.hub.renew',
             'vaulter.v1.collaboration.hub.recheck',

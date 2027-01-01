@@ -36,6 +36,10 @@ final readonly class RoomDiagnostics
         public bool $draining,
         public ?string $driveId = null,
         public ?string $tenantId = null,
+        public ?string $compactionRefusal = null,
+        public ?CarbonImmutable $refusedAt = null,
+        public int $refusalCount = 0,
+        public ?int $refusedThroughSeq = null,
     ) {}
 
     /**
@@ -57,6 +61,10 @@ final readonly class RoomDiagnostics
      *     lease_owner: string|null,
      *     lease_expires_at: string|null,
      *     drain_requested_at: string|null,
+     *     compaction_refusal: string|null,
+     *     refused_at: string|null,
+     *     refusal_count: int,
+     *     refused_through_seq: int|null,
      *     pending: bool,
      *     marked_through_sequence: int|null,
      *     draining: bool
@@ -82,6 +90,10 @@ final readonly class RoomDiagnostics
             'lease_owner' => $this->leaseOwner,
             'lease_expires_at' => $this->leaseExpiresAt?->toIso8601ZuluString(),
             'drain_requested_at' => $this->drainRequestedAt?->toIso8601ZuluString(),
+            'compaction_refusal' => $this->compactionRefusal,
+            'refused_at' => $this->refusedAt?->toIso8601ZuluString(),
+            'refusal_count' => $this->refusalCount,
+            'refused_through_seq' => $this->refusedThroughSeq,
             'pending' => $this->pending,
             'marked_through_sequence' => $this->markedThroughSequence,
             'draining' => $this->draining,

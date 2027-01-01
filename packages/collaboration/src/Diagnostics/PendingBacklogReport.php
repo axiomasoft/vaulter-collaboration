@@ -18,6 +18,10 @@ final readonly class PendingBacklogReport
      *     generation: int,
      *     protocol: string,
      *     profile: string,
+     *     compaction_refusal: string|null,
+     *     refused_at: string|null,
+     *     refusal_count: int,
+     *     refused_through_seq: int|null,
      *     pending_updates: int,
      *     tail_bytes: int,
      *     tail_wire_bytes: int,
@@ -38,11 +42,13 @@ final readonly class PendingBacklogReport
         public int $expiredLeasesCount,
         public bool $draining,
         public array $items = [],
+        public int $refusedDocuments = 0,
     ) {}
 
     /**
      * @return array{
      *     total_pending_documents: int,
+     *     refused_documents: int,
      *     due_for_compaction_count: int,
      *     total_tail_bytes: int,
      *     total_tail_wire_bytes: int,
@@ -55,6 +61,10 @@ final readonly class PendingBacklogReport
      *         generation: int,
      *         protocol: string,
      *         profile: string,
+     *         compaction_refusal: string|null,
+     *         refused_at: string|null,
+     *         refusal_count: int,
+     *         refused_through_seq: int|null,
      *         pending_updates: int,
      *         tail_bytes: int,
      *         tail_wire_bytes: int,
@@ -69,6 +79,7 @@ final readonly class PendingBacklogReport
     public function toArray(): array
     {
         return [
+            'refused_documents' => $this->refusedDocuments,
             'total_pending_documents' => $this->totalPendingDocuments,
             'due_for_compaction_count' => $this->dueForCompactionCount,
             'total_tail_bytes' => $this->totalTailBytes,
