@@ -515,6 +515,12 @@ export function createPersistence({
   let writesStopped = false
   /** Why writes are stopped in every room (a STOP_REASON), null while open. */
   let stopReason = null
+  /** Hysteresis flag for the hub-wide buffered pending byte budget. */
+  let totalBudgetStopped = false
+  /** Rooms currently stopped due to `pendingRoomBudgetBytes` (reopened at half budget). */
+  const roomBudgetStopped = new Set()
+  /** Last notified effective stop reason per room (absent = null / open). */
+  const roomStopReasons = new Map()
   /** A stop nothing reopens: the shutdown coordinator's (stopWrites). */
   let forcedStop = null
   let protocolMismatch = false
@@ -868,6 +874,14 @@ export function createPersistence({
       return stopReason
     }
 
+    if (mode === 'durable' && documentName !== undefined && !ledger.available(documentName)) {
+      return STOP_REASON.BACKEND_UNAVAILABLE
+    }
+
+    if (mode === 'buffered' && documentName !== undefined && roomBudgetStopped.has(documentName)) {
+      return STOP_REASON.PENDING_BUDGET
+    }
+
     return rooms.get(documentName)?.full === true ? STOP_REASON.DOCUMENT_TOO_LARGE : null
   }
 
@@ -901,15 +915,47 @@ export function createPersistence({
     }
   }
 
-  function overBudget() {
+  function overTotalBudget() {
     const total = conf.pendingBudgetBytes
-    const perRoom = conf.pendingRoomBudgetBytes
 
-    if (Number.isFinite(total) && ledger.pendingBytes() > total) {
-      return true
+    if (!Number.isFinite(total)) {
+      totalBudgetStopped = false
+      return false
     }
 
-    return Number.isFinite(perRoom) && ledger.documents().some((documentName) => ledger.pendingBytes(documentName) > perRoom)
+    const bytes = ledger.pendingBytes()
+
+    if (totalBudgetStopped) {
+      if (bytes <= Math.floor(total / 2)) {
+        totalBudgetStopped = false
+      }
+    } else if (bytes > total) {
+      totalBudgetStopped = true
+    }
+
+    return totalBudgetStopped
+  }
+
+  function updateRoomBudgets() {
+    const perRoom = conf.pendingRoomBudgetBytes
+
+    if (!Number.isFinite(perRoom)) {
+      roomBudgetStopped.clear()
+      return
+    }
+
+    const reopenAt = Math.floor(perRoom / 2)
+    const names = new Set([...rooms.keys(), ...ledger.documents(), ...roomBudgetStopped])
+
+    for (const name of names) {
+      const bytes = ledger.pendingBytes(name)
+
+      if (bytes > perRoom) {
+        roomBudgetStopped.add(name)
+      } else if (bytes <= reopenAt) {
+        roomBudgetStopped.delete(name)
+      }
+    }
   }
 
   /** Why writes must stop in every room now (null: they may be open). */
@@ -923,32 +969,53 @@ export function createPersistence({
         return STOP_REASON.PROTOCOL_MISMATCH
       }
 
-      return ledger.available() ? null : STOP_REASON.BACKEND_UNAVAILABLE
+      return ledger.globalUnavailable() ? STOP_REASON.BACKEND_UNAVAILABLE : null
     }
 
-    return overBudget() ? STOP_REASON.PENDING_BUDGET : null
+    return overTotalBudget() ? STOP_REASON.PENDING_BUDGET : null
   }
 
   function evaluateWrites() {
+    updateRoomBudgets()
     const reason = globalStopReason()
     const stop = reason !== null
 
-    if (stop === writesStopped && reason === stopReason) {
-      return
+    if (stop !== writesStopped || reason !== stopReason) {
+      writesStopped = stop
+      stopReason = reason
+
+      if (stop) {
+        log.warn?.(`Vaulter collab hub: writes stopped in every room (${reason})`)
+      } else {
+        log.info?.('Vaulter collab hub: writes open again')
+      }
     }
 
-    writesStopped = stop
-    stopReason = reason
+    const names = new Set([
+      ...rooms.keys(),
+      ...writers.keys(),
+      ...(instance?.documents?.keys?.() ?? []),
+      ...roomStopReasons.keys(),
+    ])
 
-    if (stop) {
-      log.warn?.(`Vaulter collab hub: writes stopped in every room (${reason})`)
-    } else {
-      log.info?.('Vaulter collab hub: writes open again')
-    }
+    for (const name of names) {
+      const effective = stopReasonFor(name)
+      const previous = roomStopReasons.get(name) ?? null
 
-    for (const connection of allConnections()) {
-      gate(connection)
-      send(connection, statusMessage(nameOf(connection)))
+      if (previous === effective) {
+        continue
+      }
+
+      if (effective === null) {
+        roomStopReasons.delete(name)
+      } else {
+        roomStopReasons.set(name, effective)
+      }
+
+      for (const connection of allConnections(name)) {
+        gate(connection)
+        send(connection, statusMessage(name))
+      }
     }
   }
 
@@ -1233,7 +1300,7 @@ export function createPersistence({
     const traceparent = normalizeTraceparent(message.tp ?? message.traceparent) ?? normalizeTraceparent(context?.traceparent)
     if (room.strict) {
       if (!context.boundClientId || !context.clientSession) return reply('client_id_conflict', false)
-      if (writesStopped) return reply(NACK.WRITES_STOPPED, true)
+      if (stopReasonFor(documentName) !== null) return reply(NACK.WRITES_STOPPED, true)
       if (!limit.admitWrite(documentName, 'envelope')) return reply(NACK.RATE_LIMITED, true)
       const bytes = Buffer.from(message.b, 'base64')
       if (bytes.length === 0 || sha256Hex(bytes) !== sha256) return reply(NACK.UPDATE_MISMATCH, false)
@@ -1283,7 +1350,8 @@ export function createPersistence({
         return undefined
       }
 
-      if (writesStopped) {
+      const stopped = stopReasonFor(documentName)
+      if (stopped !== null && stopped !== STOP_REASON.DOCUMENT_TOO_LARGE) {
         return reply(NACK.WRITES_STOPPED, true)
       }
 
@@ -1419,7 +1487,7 @@ export function createPersistence({
       const context = contexts.get(connection)
       const room = rooms.get(documentName)
       if (room && room.document === document && roomOf.get(connection) === documentName && isWriter(context)
-        && (!room.strict || context.boundClientId) && !fenced.has(documentName) && !writesStopped
+        && (!room.strict || context.boundClientId) && !fenced.has(documentName) && stopReasonFor(documentName) === null
         && limit.admitWrite(documentName, 'envelope')) {
         document.broadcastStateless('{"t":"overlay"}')
       }
@@ -1522,7 +1590,7 @@ export function createPersistence({
       return
     }
 
-    if (room && !room.full && !writesStopped && connection.readOnly !== true && isWriter(contextOf(connection))
+    if (room && !room.full && stopReasonFor(name) === null && connection.readOnly !== true && isWriter(contextOf(connection))
       && exceeds(room, update.length) && exceeds(room, missingBytes(room.document, update))) {
       limit.count(LIMIT.DOCUMENT_BYTES)
       markFull(name, room)
@@ -1573,6 +1641,8 @@ export function createPersistence({
     fenced.delete(documentName)
     writers.delete(documentName)
     directConnections.delete(documentName)
+    roomBudgetStopped.delete(documentName)
+    roomStopReasons.delete(documentName)
     limit.forgetRoom(documentName)
     if (strict) await strictRooms.close(strict)
   }
@@ -1605,10 +1675,11 @@ export function createPersistence({
     if (fenced.has(documentName)) {
       throw fencedWrite(documentName)
     }
-    if (stopReasonFor(documentName) !== null) {
-      const code = writesStopped ? NACK.WRITES_STOPPED : NACK.DOCUMENT_TOO_LARGE
+    const stopped = stopReasonFor(documentName)
+    if (stopped !== null) {
+      const code = stopped === STOP_REASON.DOCUMENT_TOO_LARGE ? NACK.DOCUMENT_TOO_LARGE : NACK.WRITES_STOPPED
 
-      throw Object.assign(new Error(`Collaboration writes are stopped (${stopReasonFor(documentName)}); the server change was not applied`), { code })
+      throw Object.assign(new Error(`Collaboration writes are stopped (${stopped}); the server change was not applied`), { code })
     }
 
     const room = rooms.get(documentName)
@@ -1732,7 +1803,7 @@ export function createPersistence({
     mode,
     isFenced: (documentName) => fenced.has(documentName),
     isFull: (documentName) => rooms.get(documentName)?.full === true,
-    writesStopped: () => writesStopped,
+    writesStopped: (documentName) => (documentName === undefined ? writesStopped : stopReasonFor(documentName) !== null),
     /** What the management listener reports: mode, writes (and why stopped), protocol, rooms and the ledger. */
     state: () => ({
       mode,
