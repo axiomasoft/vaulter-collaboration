@@ -448,6 +448,7 @@ export function createPersistence({
   const strictState = { casAttempts: 0, baseMovedRetries: 0, handoffs4412: 0 }
   const handoffClosed = new WeakSet()
   let observeCatchUp = null
+  let onPermissionsStale = null
   let tracing = null
   let stopPromise = null
   const strictBackend = {
@@ -565,6 +566,7 @@ export function createPersistence({
         // A commit proves the backend speaks protocol 2 again.
         protocolCompatible()
 
+        if (ack.permissions_stale === true) onPermissionsStale?.(entry.connections)
         for (const connection of entry.connections) {
           send(connection, { t: 'ack', id: entry.clientId, seq: ack.seq, g: ack.generation ?? entry.generation })
         }
@@ -1314,6 +1316,7 @@ export function createPersistence({
           ? withTraceparent(traceparent, submit, 'hub.strict.update', { 'vaulter.collab.update_id': id })
           : withoutTraceContext(submit))
         if (rooms.get(documentName) !== room) return
+        if (ack.permissions_stale === true) onPermissionsStale?.([connection])
         send(connection, { t: 'ack', id, g: ack.generation, seq: ack.seq, h: ack.sha256 })
       } catch (failure) {
         // A delayed rejection belongs to the old room instance only.
@@ -1797,6 +1800,7 @@ export function createPersistence({
       if (room?.strict) return strictRooms.close(room.strict)
     },
     strictStats: () => ({ ...strictState, queueDepth: strictRooms.queueDepth() }),
+    setPermissionsStaleObserver: (fn) => { onPermissionsStale = fn },
     setCatchUpObserver: (fn) => { observeCatchUp = typeof fn === 'function' ? fn : null },
     ledger,
     limits: limit,

@@ -7,7 +7,7 @@ import { createHooks } from '../src/index.js'
 import { isWriteMessage, NACK } from '../src/persistence.js'
 import { EPOCH_CHANGED, TOKEN_EXPIRED } from '../src/rooms.js'
 import { problem, receipt } from './support/mock-backend.js'
-import { clientUpdate, envelope, eventually, loadedRoom, ROOM, sha256, writerContext } from './support/rooms.js'
+import { clientUpdate, envelope, eventually, fakeConnection, loadedRoom, ROOM, sha256, testConf, writerContext } from './support/rooms.js'
 
 // Client ↔ hub protocol 2 (collaboration scenarios 1 and 14): every local Yjs update comes with an envelope
 // {t:"u", v:2, g, id, h, b}; the hub appends it under the client's update_id and answers
@@ -378,4 +378,49 @@ test('buffered 404 ends the denied writer only and lets peers retire drafts befo
   assert.deepEqual(denied.closed, [{ code: 4404, reason: 'document_gone' }])
   assert.deepEqual(other.closed, [EPOCH_CHANGED])
   assert.equal(room.persistence.isFenced(ROOM), true)
+})
+
+test('permissions_stale on an append renews only the submitting connection and preserves its ack', async (t) => {
+  const calls = []
+  let seq = 0
+  const renewedExp = Math.floor(Date.now() / 1000) + 600
+  const { persistence, revocation } = createHooks({
+    conf: testConf(),
+    backend: {
+      load: async () => ({ generation: 0 }),
+      append: async () => ({ ok: true, status: 200, ack: { seq: ++seq, generation: 0, permissions_stale: seq === 2 } }),
+      renew: async ({ token }) => {
+        calls.push(token)
+        return { ok: true, renewed: { token: 'refreshed-writer', exp: renewedExp, scope: 'read', mode: 'ro', permissions_version: { workspace: 2 } } }
+      },
+    },
+  })
+  const document = new Y.Doc()
+  t.after(() => {
+    revocation.stop()
+    document.destroy()
+  })
+  const room = { documentName: ROOM, document }
+  await persistence.onLoadDocument({ ...room, context: writerContext() })
+  const writer = fakeConnection('writer')
+  const other = fakeConnection('other')
+  const contexts = new Map()
+  for (const connection of [writer, other]) {
+    const context = writerContext({ token: connection.name })
+    contexts.set(connection, context)
+    await persistence.connected({ ...room, connection, context, socketId: connection.name })
+    revocation.track({ ...room, connection, context })
+  }
+  for (const text of ['fresh', 'stale']) {
+    const message = envelope(clientUpdate(document, text))
+    await persistence.onStateless({ ...room, connection: writer, payload: JSON.stringify(message) })
+    await persistence.ledger.flush()
+    await revocation.settled()
+    assert.equal(writer.of('ack').at(-1).id, message.id)
+    if (text === 'fresh') assert.equal(calls.length, 0)
+  }
+  assert.deepEqual(calls, ['writer'])
+  assert.equal(contexts.get(writer).token, 'refreshed-writer')
+  assert.equal(writer.readOnly, true)
+  assert.equal(other.readOnly, false)
 })

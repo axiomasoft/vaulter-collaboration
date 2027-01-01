@@ -473,3 +473,107 @@ test('control messages for one drive that come while its recheck runs are coales
   assert.equal(gates.length, 2)
   assert.equal(revocation.stats().control.http, 3)
 })
+
+test('Redis ready after subscription rechecks every drive on each reconnect', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { revocation, connect, calls } = revocationWith(t)
+  connect('one')
+  connect('two', { drive: '2' })
+  const client = Object.assign(new EventEmitter(), {
+    async subscribe() { this.emit('ready') },
+  })
+  const channel = createControlChannel({ revocation, redisFactory: () => client })
+  t.after(() => channel.close())
+  await channel.subscribe('redis://control')
+  t.mock.timers.tick(500)
+  await Promise.resolve()
+  assert.equal(calls.length, 0)
+
+  for (let count = 1; count <= 2; count++) {
+    client.emit('ready')
+    t.mock.timers.tick(500)
+    await Promise.resolve()
+    await revocation.settled()
+    assert.equal(calls.length, count)
+    assert.equal(calls.at(-1).length, 2)
+  }
+})
+
+test('Postgres rechecks every drive only after LISTEN succeeds again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { revocation, connect, calls } = revocationWith(t)
+  connect('one')
+  connect('two', { drive: '2' })
+  const clients = []
+  const listen = Promise.withResolvers()
+  const channel = createControlChannel({
+    revocation, log: quietLog,
+    postgresFactory() {
+      const client = Object.assign(new EventEmitter(), {
+        async connect() {},
+        query(sql) {
+          assert.equal(sql, 'LISTEN vaulter_collab_control')
+          if (clients.length > 1) return listen.promise
+        },
+        async end() {},
+      })
+      clients.push(client)
+      return client
+    },
+  })
+  t.after(() => channel.close())
+  await channel.subscribePostgres('postgres://control')
+  t.mock.timers.tick(500)
+  await Promise.resolve()
+  assert.equal(calls.length, 0)
+  clients[0].emit('end')
+  t.mock.timers.tick(1000)
+  await Promise.resolve()
+  assert.equal(clients.length, 2)
+  t.mock.timers.tick(500)
+  await Promise.resolve()
+  assert.equal(calls.length, 0)
+  listen.resolve()
+  await Promise.resolve()
+  assert.equal(channel.postgresReady(), true)
+  t.mock.timers.tick(500)
+  await Promise.resolve()
+  await revocation.settled()
+  assert.deepEqual(calls.map(batch => batch.length), [2])
+})
+
+test('Postgres rechecks every drive when initial LISTEN fails and later recovers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { revocation, connect, calls } = revocationWith(t)
+  connect('one')
+  connect('two', { drive: '2' })
+  let attempts = 0
+  const channel = createControlChannel({
+    revocation, log: quietLog,
+    postgresFactory() {
+      attempts += 1
+      return Object.assign(new EventEmitter(), {
+        async connect() {
+          if (attempts === 1) throw new Error('initial connect failed')
+        },
+        async query(sql) {
+          assert.equal(sql, 'LISTEN vaulter_collab_control')
+        },
+        async end() {},
+      })
+    },
+  })
+  t.after(() => channel.close())
+  await channel.subscribePostgres('postgres://control')
+  assert.equal(channel.postgresReady(), false)
+  assert.equal(calls.length, 0)
+  t.mock.timers.tick(1000)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(attempts, 2)
+  assert.equal(channel.postgresReady(), true)
+  t.mock.timers.tick(500)
+  await Promise.resolve()
+  await revocation.settled()
+  assert.deepEqual(calls.map(batch => batch.length), [2])
+})

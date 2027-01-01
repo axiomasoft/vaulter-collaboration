@@ -422,6 +422,15 @@ export function createRevocation({
     }
   }
 
+  persistence?.setPermissionsStaleObserver?.((connections) => {
+    for (const connection of connections) {
+      const entry = registry.get(connection)
+      if (entry && live(entry) && entry.access !== ACCESS.NONE) {
+        run(renew(entry))
+      }
+    }
+  })
+
   function coalesced(key, job) {
     const current = running.get(key)
 
