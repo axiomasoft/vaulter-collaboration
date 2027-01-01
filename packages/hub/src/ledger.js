@@ -126,9 +126,18 @@ export function createLedger({
   const blockedDocuments = new Set()
   const stats = { appended: 0, retries: 0, failures: 0, dropped: 0, epochDropped: 0, epochMismatches: 0 }
   let sequence = 0
-  // Whether the last retry series reached a backend that answers (any non-retryable answer counts).
-  let backendUp = true
+  // Per-document availability tracking: a single room's failure never marks the whole hub down
+  // unless at least `minRooms` rooms observe a global-outage signal (503, 429, or network failure).
+  let protocolMismatch = false
+  let externalOutage = false
+  const globalSignalRooms = new Set()
   let timer = null
+
+  function isGlobalSignal(verdict) {
+    return verdict.status === 503
+      || verdict.status === 429
+      || (verdict.status === null && verdict.code === 'backend_unavailable')
+  }
 
   function emit(name, ...args) {
     const handler = events[name]
@@ -182,6 +191,7 @@ export function createLedger({
     if (queue.length === 0) {
       queues.delete(documentName)
       blockedDocuments.delete(documentName)
+      globalSignalRooms.delete(documentName)
     }
   }
 
@@ -290,8 +300,20 @@ export function createLedger({
 
     entry.attempts = (entry.attempts ?? 0) + result.attempts
     const verdict = verdictOf(result)
-    // Down after an exhausted series or a protocol mismatch; up on any answer that ends a series.
-    backendUp = verdict.type !== 'blocked'
+    if (verdict.type === 'blocked') {
+      if (verdict.protocolMismatch) {
+        protocolMismatch = true
+      } else if (result.attempts > 0 && isGlobalSignal(verdict)) {
+        globalSignalRooms.add(entry.documentName)
+      } else if (result.attempts > 0) {
+        globalSignalRooms.delete(entry.documentName)
+      }
+    } else {
+      if (verdict.type === 'acked') {
+        protocolMismatch = false
+      }
+      globalSignalRooms.delete(entry.documentName)
+    }
 
     return { ...verdict, attempts: result.attempts }
   }
@@ -576,8 +598,24 @@ export function createLedger({
     find: (documentName, updateId) => index.get(key(documentName, updateId)) ?? null,
     documents: () => [...queues.keys()],
     isBlocked: (documentName) => (documentName === undefined ? blockedDocuments.size > 0 : blockedDocuments.has(documentName)),
-    /** False while the last retry series was exhausted (durable stops writes until one succeeds). */
-    available: () => backendUp,
+    /**
+     * Without `documentName`: false when protocol mismatch, external outage, or any room hit a
+     * global-outage signal. With `documentName`: false only when protocol mismatch or that room's
+     * last flush is blocked.
+     */
+    available: (documentName) => (documentName === undefined
+      ? (!protocolMismatch && !externalOutage && globalSignalRooms.size === 0)
+      : (!protocolMismatch && !blockedDocuments.has(documentName))),
+    /** True when the backend is considered globally unavailable across at least `minRooms` rooms. */
+    globalUnavailable: (minRooms = 2) => protocolMismatch || externalOutage || globalSignalRooms.size >= minRooms,
+    /** Report an external backend outage (for example a failed lease heartbeat). */
+    setBackendUnavailable: (down) => {
+      const next = Boolean(down)
+      if (externalOutage !== next) {
+        externalOutage = next
+        emit('changed')
+      }
+    },
     /** The sequence of the last added record: records with a greater one were added after. */
     sequence: () => sequence,
     stats: () => ({ ...stats, pending: index.size, pendingBytes: pendingBytes() }),
