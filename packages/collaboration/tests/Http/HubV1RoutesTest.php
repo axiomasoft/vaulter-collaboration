@@ -151,6 +151,39 @@ it('validates the owner fence, base position and browser binding of a fenced app
     Hub::call('append', $fenced, $token)->assertOk()->assertJsonPath('seq', 1);
 });
 
+it('binds v2 to the hub request even when a valid legacy signature is present', function (): void {
+    $node = Hub::document();
+    $token = Hub::token($node);
+    $body = Hub::seedBody($node, 'state') + ['nonce' => bin2hex(random_bytes(8))];
+    $headers = Hub::headers($body, $token) + [HubProtocol::HEADER => '2'];
+    $timestamp = $headers[CollaborationCallResolver::TIMESTAMP_HEADER];
+    $path = '/api/vaulter/v1/collaboration/hub/append';
+    $digest = hash('sha256', json_encode($body, JSON_THROW_ON_ERROR));
+    $sign = static fn (string $direction, string $method, string $bearer): string => hash_hmac(
+        'sha256', "v2\n{$direction}\n{$method} /collaboration/hub/append\n{$timestamp}\n{$digest}\n".hash('sha256', $bearer), Hub::WEBHOOK_SECRET,
+    );
+    $v2 = 'X-Vaulter-Collab-Signature-V2';
+    $valid = $headers + [$v2 => $sign('hub-to-php', 'POST', $token)];
+
+    $this->postJson('/api/vaulter/v1/collaboration/hub/renew', $body, $valid)->assertUnauthorized();
+    foreach (['', $sign('php-to-hub', 'POST', $token), $sign('hub-to-php', 'PUT', $token), $sign('hub-to-php', 'POST', 'other')] as $invalid) {
+        $this->postJson($path, $body, $headers + [$v2 => $invalid])->assertUnauthorized();
+    }
+    $this->postJson($path.'?ignored=1', $body, $valid)->assertOk();
+    $this->postJson($path, $body, $headers)->assertUnauthorized();
+
+    $body = ['room' => Hub::room($node), 'nonce' => bin2hex(random_bytes(8))];
+    $this->postJson(Docs::url('collaboration/hub/authenticate'), $body, Hub::headers($body, $token) + [HubProtocol::HEADER => '2'])->assertOk();
+});
+
+it('rejects v2 signatures for unknown hub paths even if signed verbatim', function (): void {
+    $timestamp = now()->getTimestamp();
+    $path = '/collaboration/hub/append/unknown';
+    $signature = CollaborationCallResolver::signatureV2('{}', Hub::WEBHOOK_SECRET, $timestamp, 'hub-to-php', 'POST', $path);
+
+    expect(app(CollaborationCallResolver::class)->verifyHub((string) $timestamp, null, '{}', $signature, 'POST', $path))->toBeFalse();
+});
+
 it('refuses a body signature whose timestamp header is not a plain decimal', function (): void {
     $node = Hub::document();
     $token = Hub::token($node);

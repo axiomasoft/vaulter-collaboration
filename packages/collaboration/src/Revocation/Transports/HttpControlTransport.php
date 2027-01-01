@@ -14,8 +14,7 @@ use Vaulter\Collaboration\Revocation\ControlTransport;
 
 /**
  * `control.transport = http`: POST `<url>/control` to every hub of `control.http.urls`, signed as the hub signs its own
- * calls — HMAC-SHA256 of "{timestamp}.{rawBody}" keyed by hub.webhook_secret in X-Vaulter-Collab-Timestamp and
- * X-Vaulter-Collab-Signature. Every hub is tried; a non-2xx answer or an unreachable hub fails the publication after
+ * calls with both v1 and v2 signatures during rollout. Every hub is tried; a non-2xx answer or an unreachable hub fails the publication after
  * the others were tried.
  */
 #[Internal]
@@ -47,14 +46,16 @@ final readonly class HttpControlTransport implements ControlTransport
         $failed = [];
         foreach ($urls as $url) {
             $timestamp = time();
+            $endpoint = $url.self::PATH;
             try {
                 $this->http->timeout($this->config->controlHttpTimeout())
                     ->withHeaders([
                         CollaborationCallResolver::TIMESTAMP_HEADER => (string) $timestamp,
                         CollaborationCallResolver::SIGNATURE_HEADER => CollaborationCallResolver::signature(rawBody: $message, secret: $secret->reveal(), timestamp: $timestamp),
+                        CollaborationCallResolver::SIGNATURE_V2_HEADER => CollaborationCallResolver::signatureV2($message, $secret->reveal(), $timestamp, 'php-to-hub', 'POST', self::PATH),
                     ])
                     ->withBody($message, 'application/json')
-                    ->post($url.self::PATH)
+                    ->post($endpoint)
                     ->throw();
             } catch (Throwable $failure) {
                 $failed[] = $url.': '.$failure->getMessage();

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { signV2 } from './signature.js'
 import { context, defaultTextMapGetter, defaultTextMapSetter, propagation, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api'
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { W3CTraceContextPropagator } from '@opentelemetry/core'
@@ -230,9 +231,8 @@ export function initHubTracing({ env = process.env, enabled, endpoint, serviceNa
 // own and carry the signature alone:
 //   - the room JWT of the connection the call is made for (Authorization: Bearer) — it names the
 //     user, the room (drive, node, epoch) and the mode; the hub never holds its signing secret;
-//   - an HMAC-SHA256 signature of "{timestamp}.{rawBody}" keyed by the webhook secret
-//     (X-Vaulter-Collab-Timestamp + X-Vaulter-Collab-Signature), the same canonical string as
-//     Vaulter\Webhooks\WebhookSigner. The backend refuses a stale timestamp and a replayed
+//   - v2 binds direction, method, path, timestamp, body and bearer. Also send v1 for older backends.
+//     The backend refuses a stale timestamp and a replayed
 //     signature, so every body carries a random nonce: two genuine calls with the same payload in
 //     the same second must not share a signature.
 //
@@ -271,7 +271,7 @@ export class BackendRejection extends Error {
   }
 }
 
-function signRawBody(rawBody, secret) {
+function signRequest(rawBody, secret, path, token) {
   if (typeof secret !== 'string' || secret === '') {
     return null
   }
@@ -279,7 +279,12 @@ function signRawBody(rawBody, secret) {
   const timestamp = Math.floor(Date.now() / 1000)
   const signature = crypto.createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')
 
-  return { timestamp, signature }
+  const signatureV2 = signV2({
+    rawBody, secret, timestamp, direction: 'hub-to-php', method: 'POST',
+    path, bearer: typeof token === 'string' ? token : '',
+  })
+
+  return { timestamp, signature, signatureV2 }
 }
 
 function headersFor({ token, signed, seed, traceparent }) {
@@ -304,6 +309,7 @@ function headersFor({ token, signed, seed, traceparent }) {
   if (signed) {
     headers['X-Vaulter-Collab-Timestamp'] = String(signed.timestamp)
     headers['X-Vaulter-Collab-Signature'] = signed.signature
+    headers['X-Vaulter-Collab-Signature-V2'] = signed.signatureV2
   }
 
   return headers
@@ -363,9 +369,11 @@ async function post(endpoint, payload, token, { config = defaultConfig, fetchImp
     return await withOutgoingSpan(
       `hub.backend.${endpoint}`,
       async (outgoingTraceparent) => {
-        const response = await fetchImpl(`${config.webhookBase}/collaboration/hub/${endpoint}`, {
+        const path = `/collaboration/hub/${endpoint}`
+        const url = `${config.webhookBase}${path}`
+        const response = await fetchImpl(url, {
           method: 'POST',
-          headers: headersFor({ token, signed: signRawBody(rawBody, config.webhookSecret), seed, traceparent: outgoingTraceparent }),
+          headers: headersFor({ token, signed: signRequest(rawBody, config.webhookSecret, path, token), seed, traceparent: outgoingTraceparent }),
           body: rawBody,
           signal: controller.signal,
         })

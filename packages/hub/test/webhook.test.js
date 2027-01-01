@@ -55,6 +55,9 @@ test('every call carries the room JWT, protocol 2 and a signature of the exact b
   assert.equal(headers['X-Vaulter-Collab-Secret'], undefined)
   assert.ok(Number.isInteger(timestamp) && timestamp >= before && timestamp <= after)
   assert.equal(headers['X-Vaulter-Collab-Signature'], expectedSignature(timestamp, rawBody, cfg.webhookSecret))
+  const hash = (value) => crypto.createHash('sha256').update(value).digest('hex')
+  const canonical = `v2\nhub-to-php\nPOST /collaboration/hub/authenticate\n${timestamp}\n${hash(rawBody)}\n${hash('jwt-abc')}`
+  assert.equal(headers['X-Vaulter-Collab-Signature-V2'], crypto.createHmac('sha256', cfg.webhookSecret).update(canonical).digest('hex'))
   assert.equal(JSON.parse(rawBody).room, 'vaulter.documents.1.42.0')
 })
 
@@ -129,10 +132,15 @@ test('append posts the update as protocol 2 expects it and returns the committed
   const receipt = { generation: 0, update_id: UPDATE.updateId, seq: 4, sha256: UPDATE.sha256, persisted: true }
   const { fetchImpl, calls } = mockFetch(() => jsonResponse(receipt))
 
-  const answer = await append(UPDATE, { config: cfg, fetchImpl })
+  const config = { ...cfg, webhookBase: 'https://proxy/custom-prefix' }
+  const answer = await append(UPDATE, { config, fetchImpl })
   const sent = JSON.parse(calls[0].init.body)
 
-  assert.equal(calls[0].url, 'http://laravel/api/vaulter/v1/collaboration/hub/append')
+  assert.equal(calls[0].url, 'https://proxy/custom-prefix/collaboration/hub/append')
+  const { headers, body } = calls[0].init
+  const hash = (value) => crypto.createHash('sha256').update(value).digest('hex')
+  const canonical = `v2\nhub-to-php\nPOST /collaboration/hub/append\n${headers['X-Vaulter-Collab-Timestamp']}\n${hash(body)}\n${hash(UPDATE.token)}`
+  assert.equal(headers['X-Vaulter-Collab-Signature-V2'], crypto.createHmac('sha256', cfg.webhookSecret).update(canonical).digest('hex'))
   assert.deepEqual(
     { room: sent.room, generation: sent.generation, update_id: sent.update_id, sha256: sent.sha256, payload: sent.payload, origin: sent.origin },
     { room: UPDATE.room, generation: 0, update_id: UPDATE.updateId, sha256: UPDATE.sha256, payload: 'AQID', origin: 'client' },

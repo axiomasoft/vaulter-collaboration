@@ -196,7 +196,7 @@ function readBody(request, maxBytes) {
     request.on('end', () => {
       if (!done) {
         done = true
-        resolve(Buffer.concat(chunks).toString('utf8'))
+        resolve(Buffer.concat(chunks))
       }
     })
     request.on('error', (error) => {
@@ -215,7 +215,8 @@ const CONTROL_BODY_BYTES = 16 * 1024
  * POST /control: the declared length first, then the body up to the channel's `maxBytes`, then
  * the channel's verdict (`control.receiveHttp({headers, rawBody})` → {status, body}).
  */
-async function handleControl(request, response, control, log, verify = false) {
+async function handleControl(request, response, control, log, path) {
+  const verify = path === '/verify-command'
   if (request.method !== 'POST') {
     response.setHeader('Allow', 'POST')
     json(response, 405, { status: 'method_not_allowed' }, false)
@@ -247,7 +248,7 @@ async function handleControl(request, response, control, log, verify = false) {
       return
     }
 
-    const input = { headers: request.headers, rawBody }
+    const input = { headers: request.headers, rawBody, method: request.method, path }
     const verdict = verify ? await control.receiveVerification(input) : control.receiveHttp(input)
     json(response, verdict.status, verdict.body, false)
   } catch (error) {
@@ -266,11 +267,8 @@ export function createManagement({ host = '127.0.0.1', port = 0, readiness, metr
     const head = request.method === 'HEAD'
     const path = (request.url ?? '/').split('?')[0]
 
-    if (path === '/control') {
-      return handleControl(request, response, control, log)
-    }
-    if (path === '/verify-command') {
-      return handleControl(request, response, control, log, true)
+    if (path === '/control' || path === '/verify-command') {
+      return handleControl(request, response, control, log, path)
     }
 
     if (request.method !== 'GET' && !head) {
