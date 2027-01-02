@@ -70,13 +70,37 @@ function blockText(block) {
   return { plain, segments }
 }
 
-function findNode(root, blockId) {
+function findNode(root, blockId, ancestors) {
   if (root.attrs?.blockId === blockId) return root
   for (const child of root.content ?? []) {
-    const found = findNode(child, blockId)
-    if (found) return found
+    const found = findNode(child, blockId, ancestors)
+    if (found) {
+      ancestors?.push(root)
+      return found
+    }
   }
   return null
+}
+
+// Office ancestor v1 hashes root-to-parent [type, present attribute pairs] entries.
+// The selector at each depth includes absent keys so a newly added flag is significant.
+function checkAncestors(before, condition) {
+  const ancestors = []
+  const selectors = condition.ancestor_attributes
+  if (condition.ancestor_version !== 1 || !Array.isArray(selectors) ||
+      !findNode(before, condition.block_id, ancestors) || ancestors.length !== selectors.length) {
+    throw refusal('precondition_failed')
+  }
+  const path = ancestors.reverse().map((node, index) => {
+    const names = selectors[index]
+    if (!Array.isArray(names) || names.some((name) => typeof name !== 'string')) throw refusal('precondition_failed')
+    return [node.type, names.filter((name) => Object.hasOwn(node.attrs ?? {}, name))
+      .map((name) => [name, node.attrs[name]])]
+  })
+  const json = JSON.stringify(path, (_, value) => isRecord(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b))))
+    : value)
+  if (sha256Hex(json) !== condition.expected_ancestor_hash) throw refusal('precondition_failed')
 }
 
 function canonicalBlock(value) {
@@ -274,7 +298,9 @@ function prepareCommand(snapshot, intent, clientId, commandId, type, maxBytes) {
     ))
     for (const condition of intent.preconditions ?? []) {
       const block = blockOf(copy, condition.block_id)
-      if (condition.expected_block) {
+      if (Object.hasOwn(condition, 'ancestor_version')) {
+        checkAncestors(before, condition)
+      } else if (condition.expected_block) {
         const node = findNode(before, condition.block_id)
         if (!node || !isDeepStrictEqual(
           canonicalBlock(schema.nodeFromJSON(node).toJSON()),

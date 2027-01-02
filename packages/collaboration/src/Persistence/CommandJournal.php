@@ -31,7 +31,8 @@ use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Events\EventRecorder;
-use Vaulter\Observability\OtlpOpenTelemetryTraceRecorder;
+use Vaulter\Observability\Traceparent;
+use Vaulter\Observability\TraceparentProvider;
 use Vaulter\Support\Identity;
 use Vaulter\ValueObjects\Access\Actor;
 use Vaulter\ValueObjects\Access\ActorRef;
@@ -532,7 +533,7 @@ final readonly class CommandJournal implements CommandSettlementReader
             $record = fn () => $this->events->record($event);
             $tracer = $this->tracer ?? ($this->container->bound(TraceRecorder::class) ? $this->container->make(TraceRecorder::class) : null);
             $storedTraceparent = self::storedTraceparent($row);
-            if ($tracer instanceof OtlpOpenTelemetryTraceRecorder && $tracer->currentTraceparent() === null && $storedTraceparent !== null) {
+            if ($tracer instanceof TraceparentProvider && $tracer->currentTraceparent() === null && $storedTraceparent !== null) {
                 $tracer->withTraceparent($storedTraceparent, $record);
             } else {
                 $record();
@@ -688,7 +689,7 @@ final readonly class CommandJournal implements CommandSettlementReader
         }
 
         $tracer = $this->tracer ?? ($this->container->bound(TraceRecorder::class) ? $this->container->make(TraceRecorder::class) : null);
-        if ($tracer instanceof OtlpOpenTelemetryTraceRecorder) {
+        if ($tracer instanceof TraceparentProvider) {
             $traceparent = $tracer->currentTraceparent();
             if ($traceparent !== null) {
                 return $traceparent;
@@ -698,7 +699,7 @@ final readonly class CommandJournal implements CommandSettlementReader
         if (class_exists(Span::class)) {
             $context = Span::getCurrent()->getContext();
             if ($context->isValid()) {
-                return OtlpOpenTelemetryTraceRecorder::formatTraceparent(
+                return Traceparent::format(
                     $context->getTraceId(),
                     $context->getSpanId(),
                     $context->isSampled(),
@@ -724,7 +725,7 @@ final readonly class CommandJournal implements CommandSettlementReader
 
     private static function validTraceparent(mixed $raw): ?string
     {
-        return is_string($raw) && OtlpOpenTelemetryTraceRecorder::parseTraceparent($raw) !== null
+        return is_string($raw) && Traceparent::parse($raw) !== null
             ? strtolower(trim($raw))
             : null;
     }
