@@ -13,10 +13,12 @@ use Packman\Attributes\Internal;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use stdClass;
+use Vaulter\Collaboration\CollaborationHub;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Contracts\CommandSettlementReader;
 use Vaulter\Collaboration\Contracts\HostUserResolver;
 use Vaulter\Collaboration\Drain\DrainState;
+use Vaulter\Collaboration\Http\Middleware\TraceCollaborationCall;
 use Vaulter\Collaboration\RoomOwnership;
 use Vaulter\Configuration\IdsOptions;
 use Vaulter\Configuration\TenancyOptions;
@@ -34,7 +36,6 @@ use Vaulter\Events\EventRecorder;
 use Vaulter\Observability\Traceparent;
 use Vaulter\Observability\TraceparentProvider;
 use Vaulter\Support\Identity;
-use Vaulter\ValueObjects\Access\Actor;
 use Vaulter\ValueObjects\Access\ActorRef;
 
 /** Durable intents and business receipts. Node and document authority always precede the journal row lock. */
@@ -73,7 +74,7 @@ final readonly class CommandJournal implements CommandSettlementReader
     {
         if ($key === '' || strlen($key) > 255 || !mb_check_encoding($key, 'UTF-8') || !Str::isUuid($proposal) || preg_match('/\A[0-9a-f]{64}\z/', $digest) !== 1
             || $generation < 0 || $schema < 1 || $readPosition < 0) {
-            throw new RoomWriteConflict('invalid_intent');
+            throw new RoomWriteConflict(RoomConflictReason::InvalidIntent);
         }
         $fingerprint = hash('sha256', json_encode(self::canonical([$proposal, $digest, $generation, $schema, $readPosition, $intent]), JSON_THROW_ON_ERROR));
         $capturedTraceparent = $this->resolveTraceparent($traceparent);
@@ -84,7 +85,7 @@ final readonly class CommandJournal implements CommandSettlementReader
             $existing = $this->scope($scope)->where('command_id', $key)->lockForUpdate()->first();
             if ($existing !== null) {
                 if (!self::matchesDocument($existing, $doc) || $this->fingerprint($existing) !== $fingerprint) {
-                    throw new RoomWriteConflict('key_conflict');
+                    throw new RoomWriteConflict(RoomConflictReason::KeyConflict);
                 }
 
                 return $this->replay($existing);
@@ -95,8 +96,8 @@ final readonly class CommandJournal implements CommandSettlementReader
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
             $rejection = match (true) {
-                $doc->generation !== $generation => 'generation_changed',
-                $doc->schemaVersion !== $schema => 'schema_changed',
+                $doc->generation !== $generation => RoomConflictReason::GenerationChanged,
+                $doc->schemaVersion !== $schema => RoomConflictReason::SchemaChanged,
                 default => null,
             };
             if ($rejection !== null && !$recordStaleIntent) {
@@ -109,7 +110,7 @@ final readonly class CommandJournal implements CommandSettlementReader
                 }
                 $head = $this->rooms->strictHead($doc);
                 if ($head->headSeq < $readPosition) {
-                    throw new RoomWriteConflict('projection_behind');
+                    throw new RoomWriteConflict(RoomConflictReason::ProjectionBehind);
                 }
             }
             $now = $this->tables->leaseClock();
@@ -302,7 +303,7 @@ final readonly class CommandJournal implements CommandSettlementReader
                 throw NodeNotFoundException::forId($scope->resourceId);
             }
             if ($row->evidence === null || LogTables::time($row->evidence_expires_at, 'UTC')?->greaterThan($this->tables->leaseClock()) !== true) {
-                throw new RoomWriteConflict('evidence_unavailable');
+                throw new RoomWriteConflict(RoomConflictReason::EvidenceUnavailable);
             }
 
             return $this->result($row) + ['document_id' => $doc->documentId, 'evidence' => self::json($row->evidence)];
@@ -316,7 +317,7 @@ final readonly class CommandJournal implements CommandSettlementReader
         $ranges = $proof['evidence']['ranges'] ?? null;
         $range = is_array($ranges) ? ($ranges[0] ?? null) : null;
         if (!is_array($range) || $proof['to_seq'] === null) {
-            throw new RoomWriteConflict('evidence_unavailable');
+            throw new RoomWriteConflict(RoomConflictReason::EvidenceUnavailable);
         }
         $namedRange = array_filter($range, is_string(...), ARRAY_FILTER_USE_KEY);
         $result = $this->verifier->verify($proof['document_id'], $proof['generation'], $proof['to_seq'], $namedRange);
@@ -368,10 +369,10 @@ final readonly class CommandJournal implements CommandSettlementReader
                 return null;
             }
             if ($doc->generation !== $generation) {
-                throw new RoomWriteConflict('generation_changed');
+                throw new RoomWriteConflict(RoomConflictReason::GenerationChanged);
             }
             if ($doc->stateVersion !== $stateVersion || $doc->pending !== null || ($head !== null && $head->headSeq !== $head->checkpointSeq)) {
-                throw new RoomWriteConflict('projection_behind');
+                throw new RoomWriteConflict(RoomConflictReason::ProjectionBehind);
             }
 
             return ['generation' => $generation, 'position' => $head->checkpointSeq ?? 0];
@@ -467,13 +468,13 @@ final readonly class CommandJournal implements CommandSettlementReader
             $address = $this->row($id);
             $doc = $this->state->lock(Identity::stringify($address->resource_id));
             if ($protocol !== null && $this->rooms->protocol($doc) !== $protocol) {
-                throw new RoomWriteConflict('unsupported_protocol');
+                throw new RoomWriteConflict(RoomConflictReason::UnsupportedProtocol);
             }
             $head = $this->rooms->head($doc);
             $row = $this->row($id, lock: true);
             if (!hash_equals($this->fingerprint($row), $fingerprint)
                 || $doc->documentId !== Identity::stringify($row->document_id)) {
-                throw new RoomWriteConflict('key_conflict');
+                throw new RoomWriteConflict(RoomConflictReason::KeyConflict);
             }
             $scope = $this->storedScope($row, $doc, self::json($row->intent));
             if ($row->state !== 'running') {
@@ -485,14 +486,14 @@ final readonly class CommandJournal implements CommandSettlementReader
                 $this->rooms->assertGeneration($doc, $generation);
             }
             if (LogTables::int($row->generation) !== $generation) {
-                throw new RoomWriteConflict('generation_changed');
+                throw new RoomWriteConflict(RoomConflictReason::GenerationChanged);
             }
             if ($row->state !== 'running') {
                 return $this->replay($row);
             }
             $this->rooms->assertOwner($doc, $owner, $fence);
             if ($head?->headSeq !== $base || $base < LogTables::int($row->read_position)) {
-                throw new RoomWriteConflict('base_moved');
+                throw new RoomWriteConflict(RoomConflictReason::BaseMoved);
             }
             try {
                 if (!$this->authorize($scope, $doc)) {
@@ -550,15 +551,7 @@ final readonly class CommandJournal implements CommandSettlementReader
             || $scope->tenant !== $doc->tenantId || $scope->driveId !== $doc->driveId || $scope->resourceId !== $doc->nodeId) {
             throw NodeNotFoundException::forId($scope->resourceId);
         }
-        $user = $this->container->make(HostUserResolver::class)->find($scope->principal);
-        if ($user === null) {
-            throw NodeNotFoundException::forId($scope->resourceId);
-        }
-        $actor = Actor::user($user);
-        if ($actor->ref()->type !== $scope->principal->type
-            || Identity::stringify($actor->ref()->id) !== Identity::stringify($scope->principal->id)) {
-            throw NodeNotFoundException::forId($scope->resourceId);
-        }
+        $actor = CollaborationHub::resolveActor($this->container->make(HostUserResolver::class), $scope->principal, $scope->resourceId);
         $result = $this->policy->evaluateReference($actor, $scope->driveId, $scope->resourceId, $scope->tenant, $scope->project);
 
         return $result->grant->mode === CollaborationMode::Write;
@@ -603,23 +596,7 @@ final readonly class CommandJournal implements CommandSettlementReader
 
     private function acceptsTenantKey(string $tenant): bool
     {
-        if (trim($tenant) === '' || strlen($tenant) > 64) {
-            return false;
-        }
-        $kind = $this->container->make(IdsOptions::class)->hostKeys;
-        if ($kind === 'bigint') {
-            $max = in_array($this->db->connection()->getDriverName(), ['mysql', 'mariadb'], true)
-                ? '18446744073709551615' : '9223372036854775807';
-
-            return preg_match('/\A(?:0|[1-9][0-9]*)\z/', $tenant) === 1
-                && (strlen($tenant) < strlen($max) || (strlen($tenant) === strlen($max) && strcmp($tenant, $max) <= 0));
-        }
-
-        return match ($kind) {
-            'uuid' => Str::isUuid($tenant),
-            'ulid' => Str::isUlid($tenant),
-            default => true,
-        };
+        return HostKeyValidator::acceptsTenant($this->container->make(IdsOptions::class), $this->db->connection(), $tenant);
     }
 
     private function table(): Builder
@@ -639,14 +616,14 @@ final readonly class CommandJournal implements CommandSettlementReader
     {
         $query = $this->table()->where('id', $id);
 
-        return ($lock ? $query->lockForUpdate() : $query)->first() ?? throw new RoomWriteConflict('unknown_command');
+        return ($lock ? $query->lockForUpdate() : $query)->first() ?? throw new RoomWriteConflict(RoomConflictReason::UnknownCommand);
     }
 
     /** @return array<string, mixed> */
     private function replay(stdClass $row): array
     {
         if (LogTables::time($row->replay_until, 'UTC')?->greaterThan($this->tables->leaseClock()) !== true) {
-            throw new RoomWriteConflict('key_expired');
+            throw new RoomWriteConflict(RoomConflictReason::KeyExpired);
         }
 
         return $this->result($row);
@@ -685,7 +662,7 @@ final readonly class CommandJournal implements CommandSettlementReader
     private function resolveTraceparent(?string $explicit): ?string
     {
         if ($explicit !== null) {
-            return self::validTraceparent($explicit);
+            return TraceCollaborationCall::validTraceparent($explicit);
         }
 
         $tracer = $this->tracer ?? ($this->container->bound(TraceRecorder::class) ? $this->container->make(TraceRecorder::class) : null);
@@ -720,14 +697,7 @@ final readonly class CommandJournal implements CommandSettlementReader
             $intent = self::json($row->intent);
         }
 
-        return self::validTraceparent($intent['traceparent'] ?? null);
-    }
-
-    private static function validTraceparent(mixed $raw): ?string
-    {
-        return is_string($raw) && Traceparent::parse($raw) !== null
-            ? strtolower(trim($raw))
-            : null;
+        return TraceCollaborationCall::validTraceparent($intent['traceparent'] ?? null);
     }
 
     private function binary(string $hex): string

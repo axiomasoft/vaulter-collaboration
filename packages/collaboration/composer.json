@@ -41,7 +41,7 @@
         "phpstan/phpstan": "^2.3",
         "phpstan/phpstan-strict-rules": "^2.0",
         "rector/rector": "^2.3",
-        "spatie/phpstan-disallowed-calls": "^4.9"
+        "spaze/phpstan-disallowed-calls": "^4.15.1"
     },
     "autoload": {
         "psr-4": {
@@ -60,7 +60,6 @@
             "stability": "stable",
             "error-prefix": "collaboration",
             "owns": [
-                "Actions",
                 "Configuration",
                 "Console",
                 "Contracts",
@@ -74,8 +73,10 @@
                 "Operations",
                 "Persistence",
                 "Providers",
+                "Review",
                 "Revocation",
                 "Schema",
+                "Security",
                 "Testing"
             ]
         },

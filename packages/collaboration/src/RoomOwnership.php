@@ -7,7 +7,6 @@ namespace Vaulter\Collaboration;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Str;
 use LogicException;
 use Packman\Attributes\Internal;
 use Packman\Attributes\Spi;
@@ -15,7 +14,9 @@ use Packman\Attributes\SpiKind;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
 use Vaulter\Collaboration\Persistence\Head;
+use Vaulter\Collaboration\Persistence\HostKeyValidator;
 use Vaulter\Collaboration\Persistence\LogTables;
+use Vaulter\Collaboration\Persistence\RoomConflictReason;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Revocation\OwnerLeaseChanged;
 use Vaulter\Configuration\IdsOptions;
@@ -105,7 +106,7 @@ final readonly class RoomOwnership
         $now = $this->log->leaseClock();
         if ($head->ownerExpiresAt?->greaterThan($now) === true) {
             if ($head->ownerId !== $ownerId) {
-                throw new RoomWriteConflict('owner_busy');
+                throw new RoomWriteConflict(RoomConflictReason::OwnerBusy);
             }
 
             return $head;
@@ -148,7 +149,7 @@ final readonly class RoomOwnership
         $head = $this->strictHead($document);
         if ($fence < 1 || $head->ownerFence !== $fence || $head->ownerId !== $ownerId
             || $head->ownerExpiresAt?->greaterThan($this->log->leaseClock()) !== true) {
-            throw new RoomWriteConflict('stale_owner');
+            throw new RoomWriteConflict(RoomConflictReason::StaleOwner);
         }
 
         return $head;
@@ -160,10 +161,10 @@ final readonly class RoomOwnership
     {
         $head = $this->assertOwner($document, $ownerId, $fence);
         if ($head->profile !== 'strict') {
-            throw new RoomWriteConflict('strict_profile_required');
+            throw new RoomWriteConflict(RoomConflictReason::StrictProfileRequired);
         }
         if ($head->protocol !== 'yjs/2') {
-            throw new RoomWriteConflict('unsupported_binding');
+            throw new RoomWriteConflict(RoomConflictReason::UnsupportedBinding);
         }
 
         return $head;
@@ -175,7 +176,7 @@ final readonly class RoomOwnership
         $head = $this->head($document);
         if ($head === null || $head->profile !== 'strict' || $document->writeMode !== 'journal'
             || $document->trashed || $document->driveStatus !== DriveStatus::Active) {
-            throw new RoomWriteConflict('strict_profile_required');
+            throw new RoomWriteConflict(RoomConflictReason::StrictProfileRequired);
         }
 
         return $head;
@@ -190,7 +191,7 @@ final readonly class RoomOwnership
         $row = $this->clientIds($document)->where('session_id', $session)->first(['client_id', 'tenant_id', 'effective_subject', 'writer_kind']);
         if ($row !== null) {
             if ($row->writer_kind !== 'browser' || !$this->tenantMatches($row->tenant_id, $tenant) || $row->effective_subject !== $subject) {
-                throw new RoomWriteConflict('client_id_conflict');
+                throw new RoomWriteConflict(RoomConflictReason::ClientIdConflict);
             }
 
             return LogTables::int($row->client_id);
@@ -205,7 +206,7 @@ final readonly class RoomOwnership
             }
         }
         if ($id === null) {
-            throw new RoomWriteConflict('client_ids_exhausted');
+            throw new RoomWriteConflict(RoomConflictReason::ClientIdsExhausted);
         }
         $this->insertClientId($document, $id, $tenant, 'browser', $subject, $session);
 
@@ -222,7 +223,7 @@ final readonly class RoomOwnership
             ])->first(['tenant_id', 'effective_subject'])
             : null;
         if ($row === null || !$this->tenantMatches($row->tenant_id, $tenant) || $row->effective_subject !== $subject) {
-            throw new RoomWriteConflict('client_id_conflict');
+            throw new RoomWriteConflict(RoomConflictReason::ClientIdConflict);
         }
     }
 
@@ -234,7 +235,7 @@ final readonly class RoomOwnership
         $existing = $this->clientIds($document)->where(['writer_kind' => 'server', 'session_id' => $owner])
             ->first(['client_id', 'tenant_id']);
         if ($existing !== null && !$this->tenantMatches($existing->tenant_id, $tenant)) {
-            throw new RoomWriteConflict('client_id_conflict');
+            throw new RoomWriteConflict(RoomConflictReason::ClientIdConflict);
         }
         $this->insertHistoricalClientIds($document, $tenant, $historical);
         if ($existing !== null) {
@@ -243,7 +244,7 @@ final readonly class RoomOwnership
         $id = LogTables::int($this->clientIds($document)->where('writer_kind', 'server')->max('client_id') ?? 0);
         do {
             if (++$id >= 0x80000000) {
-                throw new RoomWriteConflict('client_ids_exhausted');
+                throw new RoomWriteConflict(RoomConflictReason::ClientIdsExhausted);
             }
         } while ($this->clientIds($document)->where('client_id', $id)->exists());
         $this->insertClientId($document, $id, $tenant, 'server', $owner, $owner);
@@ -284,8 +285,7 @@ final readonly class RoomOwnership
 
     private function insertClientId(LockedDocumentState $document, int $id, int|string|null $tenant, string $kind, ?string $subject, ?string $session): void
     {
-        $table = $this->log->table('collaboration_client_ids');
-        $row = [
+        $this->log->table('collaboration_client_ids')->insert([
             'document_id' => Identity::key($document->documentId),
             'generation' => $document->generation,
             'client_id' => $id,
@@ -293,18 +293,13 @@ final readonly class RoomOwnership
             'writer_kind' => $kind,
             'effective_subject' => $subject,
             'session_id' => $session,
-        ];
-        if ($kind === 'historical') {
-            $table->insertOrIgnore($row);
-        } else {
-            $table->insert($row);
-        }
+        ]);
     }
 
     private function assertDocumentTenant(LockedDocumentState $document, int|string|null $tenant): void
     {
         if (!$this->tenantMatches($document->tenantId, $tenant)) {
-            throw new RoomWriteConflict('client_id_conflict');
+            throw new RoomWriteConflict(RoomConflictReason::ClientIdConflict);
         }
     }
 
@@ -312,7 +307,7 @@ final readonly class RoomOwnership
     {
         $key = $tenant === null ? null : (string) $tenant;
         if (!$this->supportsTenant($key)) {
-            throw new RoomWriteConflict('client_id_conflict');
+            throw new RoomWriteConflict(RoomConflictReason::ClientIdConflict);
         }
 
         return $key;
@@ -320,23 +315,9 @@ final readonly class RoomOwnership
 
     private function supportsTenant(?string $tenant): bool
     {
-        if ($tenant === null) {
-            return !app(TenancyOptions::class)->enabled;
-        }
-        $kind = app(IdsOptions::class)->hostKeys;
-        if ($kind === 'bigint') {
-            $max = in_array($this->database->connection()->getDriverName(), ['mysql', 'mariadb'], true)
-                ? '18446744073709551615' : '9223372036854775807';
-
-            return preg_match('/\A(?:0|[1-9][0-9]*)\z/', $tenant) === 1
-                && (strlen($tenant) < strlen($max) || (strlen($tenant) === strlen($max) && strcmp($tenant, $max) <= 0));
-        }
-
-        return match ($kind) {
-            'uuid' => Str::isUuid($tenant),
-            'ulid' => Str::isUlid($tenant),
-            'string' => trim($tenant) !== '' && strlen($tenant) <= 64,
-        };
+        return $tenant === null
+            ? !app(TenancyOptions::class)->enabled
+            : HostKeyValidator::acceptsTenant(app(IdsOptions::class), $this->database->connection(), $tenant);
     }
 
     private function tenantMatches(mixed $stored, int|string|null $tenant): bool

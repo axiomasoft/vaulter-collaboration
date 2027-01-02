@@ -82,6 +82,20 @@ final readonly class CollaborationCallResolver
         return hash_hmac('sha256', $canonical, $secret);
     }
 
+    /**
+     * @return array<string, string> Signed PHP→Hub HTTP headers carrying both v1 and v2 HMAC signatures.
+     */
+    public static function phpToHubHeaders(string $rawBody, string $secret, string $path, ?int $timestamp = null): array
+    {
+        $ts = $timestamp ?? time();
+
+        return [
+            self::TIMESTAMP_HEADER => (string) $ts,
+            self::SIGNATURE_HEADER => self::signature(rawBody: $rawBody, secret: $secret, timestamp: $ts),
+            self::SIGNATURE_V2_HEADER => self::signatureV2($rawBody, $secret, $ts, 'php-to-hub', 'POST', $path),
+        ];
+    }
+
     public function verifyRequest(Request $request): bool
     {
         return $this->verifyHub(

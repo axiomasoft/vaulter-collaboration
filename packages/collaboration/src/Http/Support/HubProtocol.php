@@ -10,6 +10,7 @@ use JsonException;
 use Packman\Attributes\Internal;
 use Symfony\Component\HttpFoundation\Response;
 use Vaulter\Collaboration\Exceptions\CollaborationProtocolMismatchException;
+use Vaulter\Collaboration\Exceptions\CollaborationUpdateTooLargeException;
 use Vaulter\Collaboration\Revocation\PermissionVersion;
 
 /**
@@ -73,6 +74,35 @@ final class HubProtocol
         }
 
         return $version;
+    }
+
+    /** Decode a bounded base64 binary payload, refusing oversize inputs before decoding allocates memory. */
+    public static function decodeBoundedBase64(string $encoded, int $maxBytes, string $field, string $invalidMessage): string
+    {
+        if (strlen($encoded) > 4 * (int) ceil($maxBytes / 3)) {
+            throw new CollaborationUpdateTooLargeException(intdiv(strlen($encoded), 4) * 3, $maxBytes);
+        }
+        $decoded = base64_decode($encoded, strict: true);
+        if ($decoded === false || $decoded === '') {
+            throw ValidationException::withMessages([$field => [$invalidMessage]]);
+        }
+        if (strlen($decoded) > $maxBytes) {
+            throw new CollaborationUpdateTooLargeException(strlen($decoded), $maxBytes);
+        }
+
+        return $decoded;
+    }
+
+    /** @return array<array-key, mixed>|null Decode the raw signed request JSON before middleware mutates strings. */
+    public static function signedJson(Request $request): ?array
+    {
+        try {
+            $decoded = json_decode($request->getContent(), true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return null;
+        }
+
+        return is_array($decoded) ? $decoded : null;
     }
 
     private static function presented(Request $request): ?string

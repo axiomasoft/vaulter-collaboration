@@ -25,20 +25,28 @@ final class CollaborationCheckpointConflictException extends VaulterException im
 {
     use ProvidesProblemDetails;
 
-    public const string LEASE = 'lease';
+    public const string LEASE = CheckpointConflictReason::Lease->value;
 
-    public const string COVERAGE = 'coverage';
+    public const string COVERAGE = CheckpointConflictReason::Coverage->value;
 
-    public const string VERSION = 'checkpoint_version';
+    public const string VERSION = CheckpointConflictReason::Version->value;
+
+    public readonly string $reason;
 
     #[Internal]
-    public function __construct(public readonly string $reason)
+    public function __construct(CheckpointConflictReason|string $reason)
     {
+        $this->reason = $reason instanceof CheckpointConflictReason ? $reason->value : $reason;
         parent::__construct(sprintf(
             '[Vaulter] The collaboration checkpoint lost its compare-and-set (%s); take a new compaction lease. Docs: %s',
-            $reason,
+            $this->reason,
             self::docs('collaboration-checkpoint-conflict'),
         ));
+    }
+
+    public function reasonEnum(): ?CheckpointConflictReason
+    {
+        return CheckpointConflictReason::tryFrom($this->reason);
     }
 
     public function problemCode(): string
@@ -51,7 +59,7 @@ final class CollaborationCheckpointConflictException extends VaulterException im
         return 409;
     }
 
-    /** @return array<string, mixed> */
+    /** @return array{context: array{reason: string}} */
     public function problemDetails(): array
     {
         return ['context' => ['reason' => $this->reason]];

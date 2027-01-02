@@ -12,6 +12,7 @@ use Packman\Attributes\Internal;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Exceptions\CheckpointConflictReason;
 use Vaulter\Collaboration\Exceptions\CollaborationCheckpointConflictException;
 use Vaulter\Collaboration\RoomOwnership;
 use Vaulter\Database\VaulterDatabase;
@@ -97,7 +98,7 @@ final readonly class CompactionLeases
             if ($head === null || $head->retiredAt !== null || !$head->heldBy($token, $now)
                 || $locked->binding === null || $head->checkpointVersion !== $locked->stateVersion
                 || !LeaseBinding::matches($token, $locked->documentId, $locked->type, $locked->binding, $head->checkpointVersion)) {
-                throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::LEASE);
+                throw new CollaborationCheckpointConflictException(CheckpointConflictReason::Lease);
             }
             if ($head->leaseRefused) {
                 return;
@@ -141,7 +142,7 @@ final readonly class CompactionLeases
                 $after = Identity::key($marker->documentId);
                 $head = $this->log->heads($this->log->rows('collaboration_heads', $marker->documentId, $marker->generation))[0] ?? null;
                 if ($head === null || $head->protocol !== $protocol || $head->retiredAt !== null
-                    || ($head->drainRequestedAt === null && !$this->due($head, $now))) {
+                    || ($head->drainRequestedAt === null && !$head->isCompactionDue($this->config, $now))) {
                     continue;
                 }
                 $total++;
@@ -198,7 +199,7 @@ final readonly class CompactionLeases
         }
         $pending = static fn (Builder $query): Builder => $query->whereNull('drain_requested_at')->whereColumn('head_seq', '>', 'checkpoint_seq');
         foreach ($this->scan($pending, $leaseNow, $protocol) as $head) {
-            if ($this->due($head, $now)) {
+            if ($head->isCompactionDue($this->config, $now)) {
                 yield $head;
             }
         }
@@ -218,23 +219,6 @@ final readonly class CompactionLeases
             ->whereNull('retired_at')
             ->where('protocol', $protocol)
             ->where(static fn (Builder $query): Builder => $query->whereNull('lease_expires_at')->orWhere('lease_expires_at', '<=', $cutoff)));
-    }
-
-    /** Whether the uncheckpointed log of `$head` reached a compaction trigger at `$now`. */
-    private function due(Head $head, Carbon $now): bool
-    {
-        $strict = $head->profile === 'strict';
-        $updatesThreshold = $strict ? $this->config->strictCompactionTriggerUpdates() : $this->config->compactionTriggerUpdates();
-        if ($head->headSeq - $head->checkpointSeq >= $updatesThreshold) {
-            return true;
-        }
-
-        $triggerTime = $strict ? $head->tailLatestAt : $head->tailOldestAt;
-        $bytesThreshold = $strict ? $this->config->strictCompactionTriggerBytes() : $this->config->compactionTriggerBytes();
-        $ageThreshold = $strict ? $this->config->strictCompactionTriggerAge() : $this->config->compactionTriggerAge();
-
-        return $head->tailBytes >= $bytesThreshold
-            || ($triggerTime !== null && $triggerTime->lessThanOrEqualTo($now->copy()->subSeconds($ageThreshold)));
     }
 
     /**
@@ -259,7 +243,7 @@ final readonly class CompactionLeases
                 return null;
             }
             $pending = $locked->pending !== null && $locked->pending->generation === $locked->generation;
-            if ($head->drainRequestedAt === null && (!$pending || !$this->due($head, Carbon::now()))) {
+            if ($head->drainRequestedAt === null && (!$pending || !$head->isCompactionDue($this->config, Carbon::now()))) {
                 return null;
             }
             // Measured before the tail is read: a generation over the budget is never loaded into memory here.

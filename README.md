@@ -18,7 +18,7 @@ This root workspace wires Composer path repositories, npm workspaces, PHPStan, P
 
 ## Toolchain
 
-- PHP `>=8.4 <8.6`
+- PHP `>=8.5 <8.7`
 - Node.js `>=26.13.1` (`package.json` `engines.node`)
 - Databases in CI: PostgreSQL 18.7 and 19.0, MySQL 9.7, SQLite
 
@@ -30,16 +30,15 @@ Every job has a timeout; one required check, `CI gate`, fails unless every job s
 | Job | What it checks |
 | --- | --- |
 | `quality` | `composer validate`, stop-cranes (`scripts/ci/stop-cranes.py`, with `--self-test` proving a forbidden tree fails), Pint, PHPStan max, Rector dry run |
-| `php` | PHP 8.4/8.5 × PostgreSQL 18.7/19.0: migrations, the unindexed-foreign-key gate (`scripts/ci/unindexed-fks.sql`), Pest on SQLite (18.7 cells) and on PostgreSQL with the serial race scenarios |
-| `mysql` | PHP 8.4 × MySQL 9.7: the Pest suite outside the PostgreSQL-only race scenarios |
+| `php` | PHP 8.5/8.6 × PostgreSQL 18.7/19.0: migrations, the unindexed-foreign-key gate (`scripts/ci/unindexed-fks.sql`), Pest on SQLite (18.7 cells) and on PostgreSQL with the serial race scenarios |
+| `mysql` | PHP 8.5 × MySQL 9.7: the Pest suite outside the PostgreSQL-only race scenarios |
 | `node` | Node 26.13.1: hub syntax check and tests, Vue adapter tests and build |
 | `image-template` | the root Node image template and the hub image build |
 | `e2e` | restore-epoch and command-crash against a live backend and hub, Playwright variants |
 | `stand` | the Docker stand with real processes: two hubs, kill-after-retry, sigterm-drain |
 
-The sibling repositories (`../vaulter`, `../packman`) come from `scripts/ci/checkout-ecosystem.sh`, which needs the
-`VAULTER_READ_TOKEN` secret with read access to `axiomasoft/vaulter` and `axiomasoft/packman`; the e2e and stand jobs
-need Docker on the runner.
+The sibling repositories (`../vaulter`, `../packman`) come from `scripts/ci/checkout-ecosystem.sh`;
+`VAULTER_READ_TOKEN` is optional while those repositories are public. The e2e and stand jobs need Docker on the runner.
 
 Run the same checks locally:
 

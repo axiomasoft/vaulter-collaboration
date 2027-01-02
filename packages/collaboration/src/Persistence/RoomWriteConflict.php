@@ -17,9 +17,17 @@ final class RoomWriteConflict extends VaulterException implements ProblemExcepti
 {
     use ProvidesProblemDetails;
 
-    public function __construct(public readonly string $reason, private readonly ?LogSnapshot $replay = null)
+    public readonly string $reason;
+
+    public function __construct(RoomConflictReason|string $reason, private readonly ?LogSnapshot $replay = null)
     {
-        parent::__construct('The collaboration room refused the operation ('.$reason.').');
+        $this->reason = $reason instanceof RoomConflictReason ? $reason->value : $reason;
+        parent::__construct('The collaboration room refused the operation ('.$this->reason.').');
+    }
+
+    public function reasonEnum(): ?RoomConflictReason
+    {
+        return RoomConflictReason::tryFrom($this->reason);
     }
 
     public function problemCode(): string
@@ -36,14 +44,10 @@ final class RoomWriteConflict extends VaulterException implements ProblemExcepti
     {
         $context = ['reason' => $this->reason];
         if ($this->replay !== null) {
-            $context['replay'] = [
-                'generation' => $this->replay->generation,
-                'state_format' => $this->replay->binding->stateFormat,
-                'checkpoint' => $this->replay->checkpoint === null ? null : base64_encode($this->replay->checkpoint),
-                'checkpoint_seq' => $this->replay->checkpointSeq,
-                'head_seq' => $this->replay->headSeq,
-                'tail' => $this->replay->tail,
-            ];
+            $context['replay'] = array_intersect_key(
+                $this->replay->toHubPayload(),
+                array_flip(['generation', 'state_format', 'checkpoint', 'checkpoint_seq', 'head_seq', 'tail']),
+            );
         }
 
         return ['context' => $context];

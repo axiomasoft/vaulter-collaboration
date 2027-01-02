@@ -41,20 +41,15 @@ final readonly class HubEvidenceReader
             'nonce' => (string) Str::uuid(),
         ], JSON_THROW_ON_ERROR);
         foreach ($this->options->controlHttpUrls() as $url) {
-            $timestamp = time();
             $endpoint = $url.self::PATH;
             try {
                 $reply = $this->http->timeout($this->options->controlHttpTimeout())->withoutRedirecting()
-                    ->withHeaders([
-                        CollaborationCallResolver::TIMESTAMP_HEADER => (string) $timestamp,
-                        CollaborationCallResolver::SIGNATURE_HEADER => CollaborationCallResolver::signature($payload, $secret->reveal(), $timestamp),
-                        CollaborationCallResolver::SIGNATURE_V2_HEADER => CollaborationCallResolver::signatureV2($payload, $secret->reveal(), $timestamp, 'php-to-hub', 'POST', self::PATH),
-                    ])->withBody($payload, 'application/json')->post($endpoint);
+                    ->withHeaders(CollaborationCallResolver::phpToHubHeaders($payload, $secret->reveal(), self::PATH))->withBody($payload, 'application/json')->post($endpoint);
             } catch (ConnectionException) {
                 continue;
             }
             if ($reply->status() === 409) {
-                throw new RoomWriteConflict('generation_changed');
+                throw new RoomWriteConflict(RoomConflictReason::GenerationChanged);
             }
             $data = $reply->json();
             if (!$reply->successful() || !is_array($data) || ($data['generation'] ?? null) !== $generation

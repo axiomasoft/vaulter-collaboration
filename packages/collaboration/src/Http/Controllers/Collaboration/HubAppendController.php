@@ -103,17 +103,7 @@ final readonly class HubAppendController
         // The size is known from the encoded length: refuse before decoding allocates the update. A seed is the whole
         // initial state of the document, bounded as a state is; every other record is one update.
         $max = $seedStateVersion === null ? $this->config->updateBytes() : $this->config->maxStateBytes();
-        $encodedMax = 4 * (int) ceil($max / 3);
-        if (strlen($payload) > $encodedMax) {
-            throw new CollaborationUpdateTooLargeException(intdiv(strlen($payload), 4) * 3, $max);
-        }
-        $decoded = base64_decode($payload, strict: true);
-        if ($decoded === false || $decoded === '') {
-            throw ValidationException::withMessages(['payload' => ['The payload must be valid base64-encoded binary.']]);
-        }
-        if (strlen($decoded) > $max) {
-            throw new CollaborationUpdateTooLargeException(strlen($decoded), $max);
-        }
+        $decoded = HubProtocol::decodeBoundedBase64($payload, $max, 'payload', 'The payload must be valid base64-encoded binary.');
 
         return new UpdateEnvelope(
             generation: $generation,

@@ -45,15 +45,10 @@ final readonly class HttpControlTransport implements ControlTransport
 
         $failed = [];
         foreach ($urls as $url) {
-            $timestamp = time();
             $endpoint = $url.self::PATH;
             try {
                 $this->http->timeout($this->config->controlHttpTimeout())
-                    ->withHeaders([
-                        CollaborationCallResolver::TIMESTAMP_HEADER => (string) $timestamp,
-                        CollaborationCallResolver::SIGNATURE_HEADER => CollaborationCallResolver::signature(rawBody: $message, secret: $secret->reveal(), timestamp: $timestamp),
-                        CollaborationCallResolver::SIGNATURE_V2_HEADER => CollaborationCallResolver::signatureV2($message, $secret->reveal(), $timestamp, 'php-to-hub', 'POST', self::PATH),
-                    ])
+                    ->withHeaders(CollaborationCallResolver::phpToHubHeaders($message, $secret->reveal(), self::PATH))
                     ->withBody($message, 'application/json')
                     ->post($endpoint)
                     ->throw();

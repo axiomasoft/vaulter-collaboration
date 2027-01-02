@@ -92,7 +92,7 @@ final readonly class UpdateLog
                 ? $this->rooms->selectProfile($locked, strict: false)
                 : $this->rooms->assertOwner($locked, $owner, $fence);
             if ($owner === null && $head->profile === 'strict') {
-                throw new RoomWriteConflict('strict_profile_required');
+                throw new RoomWriteConflict(RoomConflictReason::StrictProfileRequired);
             }
 
             return $this->writeLocked($locked, $head, $update, $baseSeq, receiptOnly: $receiptOnly);
@@ -125,11 +125,11 @@ final readonly class UpdateLog
             return new AppendResult($locked->documentId, $update->generation, $update->updateId, $receipt->seq, $receipt->sha256, duplicate: true);
         }
         if ($receiptOnly) {
-            throw new RoomWriteConflict('client_id_conflict');
+            throw new RoomWriteConflict(RoomConflictReason::ClientIdConflict);
         }
         ReceiptRetention::assertFresh($head, $update->updateId);
         if ($baseSeq !== null && $baseSeq !== $headSeq) {
-            throw new RoomWriteConflict('base_moved', $baseSeq < $headSeq ? $this->read($locked, $baseSeq) : null);
+            throw new RoomWriteConflict(RoomConflictReason::BaseMoved, $baseSeq < $headSeq ? $this->read($locked, $baseSeq) : null);
         }
         $this->assertDriveWritable($locked);
         if ($headSeq === 0 && $locked->collabStateSize === null && $update->seedStateVersion === null) {
@@ -139,7 +139,7 @@ final readonly class UpdateLog
             $this->assertSeedable($locked, $headSeq, $update->seedStateVersion);
         }
         if ($headSeq >= 9007199254740991) {
-            throw new RoomWriteConflict('journal_full');
+            throw new RoomWriteConflict(RoomConflictReason::JournalFull);
         }
         $seq = $headSeq + 1;
         $now = Carbon::now();

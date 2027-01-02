@@ -14,6 +14,7 @@ use Throwable;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Drain\DrainState;
 use Vaulter\Collaboration\Drain\DrainWaiter;
+use Vaulter\Collaboration\Drain\HubDrainer;
 use Vaulter\Collaboration\Persistence\CompactionLeases;
 use Vaulter\Collaboration\Persistence\Head;
 use Vaulter\Collaboration\Persistence\LogTables;
@@ -23,7 +24,6 @@ use Vaulter\Documents\Access\CollaborationAccessPolicy;
 use Vaulter\Documents\Exceptions\NotADocumentException;
 use Vaulter\Documents\State\CollaborativeState;
 use Vaulter\Documents\State\LockedDocumentState;
-use Vaulter\Documents\State\PendingMarker;
 use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
@@ -139,7 +139,7 @@ final readonly class CollaborationDiagnostics
             $hasPendingWork = $pendingUpdates > 0 || $head->drainRequestedAt !== null;
             $leased = $head->leased($leaseNow);
             $leaseExpired = $head->leaseToken !== null && !$leased;
-            $due = $head->drainRequestedAt !== null || $this->isDue($head, $now);
+            $due = $head->drainRequestedAt !== null || $head->isCompactionDue($this->config, $now);
 
             if ($leased) {
                 $activeLeases++;
@@ -294,7 +294,7 @@ final readonly class CollaborationDiagnostics
         }
 
         $wakeupDispatched = $this->dispatchCompactionWakeup($locked->nodeId);
-        $this->waiter->wait($marker, fn (): bool => $this->isSettled($marker), $deadline);
+        $this->waiter->wait($marker, fn (): bool => HubDrainer::isSettled($this->database, $this->state, $marker), $deadline);
 
         $after = $this->database->transaction(fn (): ?LockedDocumentState => $this->lockSafe($nodeId));
         $settled = $after === null || $after->pending === null || $after->pending->generation !== $marker->generation;
@@ -319,13 +319,6 @@ final readonly class CollaborationDiagnostics
         } catch (NodeNotFoundException|NotADocumentException) {
             return null;
         }
-    }
-
-    private function isSettled(PendingMarker $marker): bool
-    {
-        $current = $this->database->transaction(fn (): ?PendingMarker => $this->state->lockByDocumentId($marker->documentId)?->pending);
-
-        return $current === null || $current->generation !== $marker->generation;
     }
 
     private function dispatchCompactionWakeup(string $nodeId): bool
@@ -353,22 +346,6 @@ final readonly class CollaborationDiagnostics
         return str_contains($protocol, '/')
             ? $head->protocol === $protocol
             : str_starts_with($head->protocol, $protocol.'/');
-    }
-
-    private function isDue(Head $head, Carbon $now): bool
-    {
-        $strict = $head->profile === 'strict';
-        $updatesThreshold = $strict ? $this->config->strictCompactionTriggerUpdates() : $this->config->compactionTriggerUpdates();
-        if ($head->headSeq - $head->checkpointSeq >= $updatesThreshold) {
-            return true;
-        }
-
-        $triggerTime = $strict ? $head->tailLatestAt : $head->tailOldestAt;
-        $bytesThreshold = $strict ? $this->config->strictCompactionTriggerBytes() : $this->config->compactionTriggerBytes();
-        $ageThreshold = $strict ? $this->config->strictCompactionTriggerAge() : $this->config->compactionTriggerAge();
-
-        return $head->tailBytes >= $bytesThreshold
-            || ($triggerTime !== null && $triggerTime->lessThanOrEqualTo($now->copy()->subSeconds($ageThreshold)));
     }
 
     private function isDraining(): bool

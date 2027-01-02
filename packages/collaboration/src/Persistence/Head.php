@@ -6,6 +6,7 @@ namespace Vaulter\Collaboration\Persistence;
 
 use Illuminate\Support\Carbon;
 use Packman\Attributes\Internal;
+use Vaulter\Collaboration\Configuration\CollaborationOptions;
 
 /**
  * One head row of the update log (v_collaboration_heads): the last committed sequence of a document generation (HS),
@@ -55,5 +56,32 @@ final readonly class Head
     public function heldBy(string $token, Carbon $now): bool
     {
         return $this->leased($now) && hash_equals((string) $this->leaseToken, $token);
+    }
+
+    /** @return array{owner_fence: int, owner_expires_at: string|null, head_seq: int} */
+    public function leaseSummary(): array
+    {
+        return [
+            'owner_fence' => $this->ownerFence,
+            'owner_expires_at' => $this->ownerExpiresAt?->toISOString(),
+            'head_seq' => $this->headSeq,
+        ];
+    }
+
+    /** Whether the uncheckpointed log reached a compaction trigger at `$now`. */
+    public function isCompactionDue(CollaborationOptions $config, Carbon $now): bool
+    {
+        $strict = $this->profile === 'strict';
+        $updatesThreshold = $strict ? $config->strictCompactionTriggerUpdates() : $config->compactionTriggerUpdates();
+        if ($this->headSeq - $this->checkpointSeq >= $updatesThreshold) {
+            return true;
+        }
+
+        $triggerTime = $strict ? $this->tailLatestAt : $this->tailOldestAt;
+        $bytesThreshold = $strict ? $config->strictCompactionTriggerBytes() : $config->compactionTriggerBytes();
+        $ageThreshold = $strict ? $config->strictCompactionTriggerAge() : $config->compactionTriggerAge();
+
+        return $this->tailBytes >= $bytesThreshold
+            || ($triggerTime !== null && $triggerTime->lessThanOrEqualTo($now->copy()->subSeconds($ageThreshold)));
     }
 }

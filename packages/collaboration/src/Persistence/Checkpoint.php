@@ -7,6 +7,7 @@ namespace Vaulter\Collaboration\Persistence;
 use Packman\Attributes\Internal;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
+use Vaulter\Collaboration\Exceptions\CheckpointConflictReason;
 use Vaulter\Collaboration\Exceptions\CollaborationCheckpointConflictException;
 use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
 use Vaulter\Collaboration\RoomOwnership;
@@ -75,7 +76,7 @@ final readonly class Checkpoint
                 || $request->binding->protocol !== $binding->protocol || $request->binding->schemaVersion !== $binding->schemaVersion
                 || $request->binding->generation !== $binding->generation
                 || !CollaborationStateBinding::acceptsFormat($binding->protocol, $binding->stateFormat, $request->binding->stateFormat)) {
-                throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::VERSION);
+                throw new CollaborationCheckpointConflictException(CheckpointConflictReason::Version);
             }
             $protocol = $this->rooms->protocol($locked);
             $head = $this->log->lockHead($locked->documentId, $locked->generation);
@@ -86,16 +87,16 @@ final readonly class Checkpoint
             // A strict Yjs publication may upgrade its encoding under the lease on the old binding.
             if ($head === null || $head->leaseRefused || $head->leaseThroughSeq === null || !$head->heldBy($request->leaseToken, $now)
                 || !LeaseBinding::matches($request->leaseToken, $locked->documentId, $request->documentType, $binding, $head->checkpointVersion)) {
-                throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::LEASE);
+                throw new CollaborationCheckpointConflictException(CheckpointConflictReason::Lease);
             }
             if ($head->protocol !== $protocol || ($head->profile !== 'strict' && !$request->binding->sameAs($binding))) {
-                throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::VERSION);
+                throw new CollaborationCheckpointConflictException(CheckpointConflictReason::Version);
             }
             if ($request->coveredFrom !== $head->checkpointSeq || $request->coveredThrough < $request->coveredFrom || $request->coveredThrough > $head->leaseThroughSeq) {
-                throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::COVERAGE);
+                throw new CollaborationCheckpointConflictException(CheckpointConflictReason::Coverage);
             }
             if ($request->expectedCheckpointVersion !== $head->checkpointVersion || $head->checkpointVersion !== $locked->stateVersion) {
-                throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::VERSION);
+                throw new CollaborationCheckpointConflictException(CheckpointConflictReason::Version);
             }
 
             $outcome = $this->state->publishCheckpoint($locked, new CheckpointPublication(
@@ -107,7 +108,7 @@ final readonly class Checkpoint
                 stateFormat: $request->binding->stateFormat,
             ));
             if (!$outcome->published) {
-                throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::VERSION);
+                throw new CollaborationCheckpointConflictException(CheckpointConflictReason::Version);
             }
 
             // Only the payloads this checkpoint covers go, and only of its generation; every receipt stays.

@@ -44,15 +44,15 @@ final readonly class HubDrainer implements PendingStateDrainer
             return;
         }
 
-        $this->waiter->wait($marker, fn (): bool => $this->settled($marker), $this->config->restoreDeadline());
+        $this->waiter->wait($marker, fn (): bool => self::isSettled($this->database, $this->state, $marker), $this->config->restoreDeadline());
     }
 
     /** Whether the document no longer carries a marker of the drained generation; a plain read between the polls. */
-    private function settled(PendingMarker $marker): bool
+    public static function isSettled(VaulterDatabase $database, CollaborativeState $state, PendingMarker $marker): bool
     {
         // Between the polls no lock is held: each read is a short transaction of its own, and a document that is gone or
         // addressed by another aggregate settles it.
-        $current = $this->database->transaction(fn (): ?PendingMarker => $this->state->lockByDocumentId($marker->documentId)?->pending);
+        $current = $database->transaction(fn (): ?PendingMarker => $state->lockByDocumentId($marker->documentId)?->pending);
 
         return $current === null || $current->generation !== $marker->generation;
     }
