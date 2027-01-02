@@ -188,12 +188,12 @@ final readonly class LogTables
             tailWireBytes: self::int($row->tail_wire_bytes),
             tailOldestAt: self::time($row->tail_oldest_at),
             tailLatestAt: self::time($row->tail_latest_at),
+            receiptFloor: $row->receipt_floor === null ? null : Identity::stringify($row->receipt_floor),
             compactionRefusal: is_string($row->compaction_refusal) ? $row->compaction_refusal : null,
             refusedAt: self::time($row->refused_at, 'UTC'),
             refusalCount: self::int($row->refusal_count),
             refusedThroughSeq: $row->refused_through_seq === null ? null : self::int($row->refused_through_seq),
             leaseRefused: in_array($row->lease_refused, [true, 1, '1', 't'], true),
-            receiptFloor: $row->receipt_floor === null ? null : Identity::stringify($row->receipt_floor),
         );
     }
 

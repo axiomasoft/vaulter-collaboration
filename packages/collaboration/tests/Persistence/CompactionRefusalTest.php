@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Log;
 use Vaulter\Collaboration\CollaborationCallResolver;
 use Vaulter\Collaboration\Exceptions\CollaborationCheckpointConflictException;
 use Vaulter\Collaboration\Exceptions\CollaborationEpochMismatchException;
+use Vaulter\Collaboration\Persistence\AppendResult;
+use Vaulter\Collaboration\Persistence\CheckpointResult;
 use Vaulter\Collaboration\Persistence\CompactionLease;
 use Vaulter\Collaboration\Tests\Collaboration\HubTestHelpers as Hub;
 use Vaulter\Collaboration\Tests\Support\Compaction;
@@ -69,7 +71,7 @@ it('records only a current signed refusal once per lease and clears it only on c
         ->and(Compaction::marker($this->node))->toBe([0, 2])
         ->and(Compaction::seqs($this->node))->toBe([1, 2])
         ->and(Compaction::lease())->toBe([])
-        ->and(fn () => Compaction::publish($lease))->toThrow(CollaborationCheckpointConflictException::class);
+        ->and(fn (): CheckpointResult => Compaction::publish($lease))->toThrow(CollaborationCheckpointConflictException::class);
 
     Compaction::expireLease($this->node);
     Hub::callV2('compaction/refuse', $body, null)->assertConflict();
@@ -134,7 +136,7 @@ it('exports the complete raw log, audits the discard, restores the settled state
         ->and(Hub::aggregate($this->node)->syncState?->collab_state)->toBe($beforeState)
         ->and(Hub::aggregate($this->node)->payload->content_hash)->toBe($beforeHash)
         ->and(Hub::aggregate($this->node)->currentRevision->restored_from_revision_id)->not->toBeNull()
-        ->and(fn () => Compaction::append($this->node, 'late', 0))->toThrow(CollaborationEpochMismatchException::class);
+        ->and(fn (): AppendResult => Compaction::append($this->node, 'late', 0))->toThrow(CollaborationEpochMismatchException::class);
     Log::shouldHaveReceived('warning')->with('collaboration.refused_recovered', Mockery::on(
         fn (array $context): bool => $context['operator'] === 'ops-123' && $context['export_sha256'] === hash('sha256', $json)
             && $context['new_generation'] === 1 && $context['restored_from'] !== null,
