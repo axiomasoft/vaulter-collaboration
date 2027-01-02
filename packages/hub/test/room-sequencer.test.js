@@ -229,6 +229,43 @@ test('a partial command failure leaves the base untouched and a valid replacemen
   base.destroy()
 })
 
+test('Office ancestor v1 checks the current path and selected attributes before replacing text', (t) => {
+  const base = fixture()
+  t.after(() => base.destroy())
+  const root = base.getXmlFragment(field)
+  const guard = {
+    block_id: 'terms', ancestor_version: 1, ancestor_attributes: [[]],
+    expected_ancestor_hash: sha256Hex('[["doc",[]]]'),
+  }
+  const intent = {
+    preconditions: [{ block_id: 'terms', expected_block: TiptapTransformer.fromYdoc(base, field).content[0] }, guard],
+    atomic_effects: [{ effect: 'replace_exact', block_id: 'terms', expected: '15', replacement: '30' }],
+  }
+  const prepare = () => prepareOnCopy(base, intent, 2, 'cmd-1')
+  assert.ok(prepare().bytes)
+
+  const quote = new Y.XmlElement('blockquote')
+  quote.insert(0, [root.get(0).clone()])
+  root.delete(0, 1)
+  root.insert(0, [quote])
+  assert.throws(prepare, { code: 'precondition_failed' })
+
+  quote.setAttribute('access', 'team/α')
+  guard.ancestor_attributes = [[], ['access', 'locked']]
+  guard.expected_ancestor_hash = sha256Hex('[["doc",[]],["blockquote",[["access","team/α"]]]]')
+  quote.setAttribute('color', 'red')
+  assert.ok(prepare().bytes)
+  quote.setAttribute('locked', true)
+  assert.throws(prepare, { code: 'precondition_failed' })
+  quote.removeAttribute('locked')
+  quote.setAttribute('access', 'private')
+  assert.throws(prepare, { code: 'precondition_failed' })
+  quote.setAttribute('access', 'team/α')
+  guard.ancestor_version = 2
+  assert.throws(prepare, { code: 'precondition_failed' })
+  assert.match(quote.get(0).get(0).toString(), /15/)
+})
+
 test('strict review commits all six structural profiles and settles review rejection without an update', async (t) => {
   const type = 'vaulter/rich-text'
   const paragraph = (blockId, text, marks) => ({
