@@ -53,6 +53,10 @@ final class StatusCommand extends Command
             $this->components->twoColumnDetail('Pending updates', (string) $room->pendingUpdates);
             $this->components->twoColumnDetail('Tail bytes (decoded / wire)', $room->tailBytes.' / '.$room->tailWireBytes);
             $this->components->twoColumnDetail('Leased', $room->leased ? ($room->leaseOwner ?? 'yes') : 'no');
+            if ($room->compactionRefusal !== null) {
+                $this->components->twoColumnDetail('Compaction refusal', sprintf('%s through seq %d (%d times, last %s)',
+                    $room->compactionRefusal, $room->refusedThroughSeq, $room->refusalCount, $room->refusedAt?->toIso8601ZuluString()));
+            }
             $this->components->twoColumnDetail('Pending marker', $room->pending ? ('seq '.($room->markedThroughSequence ?? 0)) : 'settled');
             $this->components->twoColumnDetail('Draining', $room->draining ? 'yes' : 'no');
 
@@ -74,6 +78,7 @@ final class StatusCommand extends Command
         }
 
         $this->components->twoColumnDetail('Pending documents', (string) $report->totalPendingDocuments);
+        $this->components->twoColumnDetail('Refused documents', (string) $report->refusedDocuments);
         $this->components->twoColumnDetail('Due for compaction', (string) $report->dueForCompactionCount);
         $this->components->twoColumnDetail('Total tail bytes (decoded / wire)', $report->totalTailBytes.' / '.$report->totalTailWireBytes);
         $this->components->twoColumnDetail('Oldest tail age (seconds)', $report->oldestTailAgeSeconds === null ? 'n/a' : (string) $report->oldestTailAgeSeconds);
@@ -82,13 +87,15 @@ final class StatusCommand extends Command
 
         foreach ($report->items as $item) {
             $this->line(sprintf(
-                '  document %s (gen %d, %s/%s): %d update(s), %d bytes%s',
+                '  document %s (gen %d, %s/%s): %d update(s), %d bytes%s%s',
                 $item['document_id'],
                 $item['generation'],
                 $item['protocol'],
                 $item['profile'],
                 $item['pending_updates'],
                 $item['tail_bytes'],
+                $item['compaction_refusal'] === null ? '' : sprintf(' [%s through seq %d, %d times, last %s]',
+                    $item['compaction_refusal'], $item['refused_through_seq'], $item['refusal_count'], $item['refused_at']),
                 $item['lease_expired'] ? ' [lease expired]' : ($item['leased'] ? ' [leased]' : ''),
             ));
         }

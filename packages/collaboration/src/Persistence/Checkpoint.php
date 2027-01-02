@@ -84,7 +84,7 @@ final readonly class Checkpoint
             }
             $now = $this->log->leaseClock();
             // A strict Yjs publication may upgrade its encoding under the lease on the old binding.
-            if ($head === null || $head->leaseThroughSeq === null || !$head->heldBy($request->leaseToken, $now)
+            if ($head === null || $head->leaseRefused || $head->leaseThroughSeq === null || !$head->heldBy($request->leaseToken, $now)
                 || !LeaseBinding::matches($request->leaseToken, $locked->documentId, $request->documentType, $binding, $head->checkpointVersion)) {
                 throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::LEASE);
             }
@@ -120,6 +120,13 @@ final readonly class Checkpoint
                 : $this->log->tailCounters($locked->documentId, $locked->generation, $request->coveredThrough);
             $this->log->rows('collaboration_heads', $locked->documentId, $locked->generation)->update([
                 ...$tail,
+                // A shorter prefix does not establish that the refused projection is fixed.
+                ...($head->refusedThroughSeq !== null && $request->coveredThrough >= $head->refusedThroughSeq ? [
+                    'compaction_refusal' => null,
+                    'refused_at' => null,
+                    'refusal_count' => 0,
+                    'refused_through_seq' => null,
+                ] : []),
                 'checkpoint_seq' => $request->coveredThrough,
                 'checkpoint_version' => $outcome->stateVersion,
                 'lease_token' => null,

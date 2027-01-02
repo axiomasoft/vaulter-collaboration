@@ -21,7 +21,7 @@ import { retryPolicy, withRetry } from './retry.js'
 // margin; the lease is measured against the answer's Date, so a skewed clock does not stretch it).
 // A lease that cannot become a faithful checkpoint (src/compaction.js: an incomplete tail, an
 // attribute the TipTap schema would drop …) is not published; the error is logged and counted, and
-// the lease runs out.
+// projection loss is reported under the same lease before it runs out.
 //
 // The worker runs inside `serve` every VAULTER_COLLAB_COMPACTION_INTERVAL_MS (at once again when a
 // lease call came back full, so a backlog does not hold drain requests back), and alone in the
@@ -153,6 +153,20 @@ export function createWorker({
     })
   }
 
+  async function reportProjectionLoss(entry, label, until) {
+    const remaining = until - clock()
+    if (remaining <= 0) return
+
+    const { outcome } = await withRetry(({ timeoutMs }) => backend.refuseCompaction({
+      document: entry.document, generation: entry.generation, leaseToken: entry.lease_token, reason: REFUSAL.PROJECTION_LOSS,
+    }, { ...backendOptions, timeoutMs }), {
+      policy: { ...policy, deadlineMs: Math.min(policy.deadlineMs, remaining) }, clock, sleep, random,
+    })
+    if (!outcome?.ok) {
+      log.warn?.(`Vaulter collab compaction: could not confirm refusal of ${label} (${outcome?.status ?? 'no answer'})`)
+    }
+  }
+
   /** The backend options of a lease call: its timeout ends at `deadlineAt` (the clock's time) at the latest. */
   function leaseOptions(deadlineAt) {
     const remaining = deadlineAt - clock()
@@ -203,6 +217,7 @@ export function createWorker({
       counters.failures++
       if (reason === REFUSAL.PROJECTION_LOSS) {
         counters.projectionLosses++
+        await reportProjectionLoss(entry, label, Math.min(publishBy, deadlineAt))
       }
       log.error?.(`Vaulter collab compaction: ${label} is not checkpointed (${reason}): ${error?.message ?? error}`)
 

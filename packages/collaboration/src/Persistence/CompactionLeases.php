@@ -12,6 +12,7 @@ use Packman\Attributes\Internal;
 use Packman\Attributes\Spi;
 use Packman\Attributes\SpiKind;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Exceptions\CollaborationCheckpointConflictException;
 use Vaulter\Collaboration\RoomOwnership;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Exceptions\NotADocumentException;
@@ -82,6 +83,35 @@ final readonly class CompactionLeases
         }
 
         return $leases;
+    }
+
+    /** Record one failure per lease. Keep its original expiry to pace retries after a schema fix. */
+    #[Internal]
+    public function refuseProjection(int|string $nodeId, int $generation, string $token): void
+    {
+        $this->database->transaction(function () use ($nodeId, $generation, $token): void {
+            $locked = $this->state->lock($nodeId);
+            $this->rooms->assertGeneration($locked, $generation);
+            $head = $this->log->lockHead($locked->documentId, $generation);
+            $now = $this->log->leaseClock();
+            if ($head === null || $head->retiredAt !== null || !$head->heldBy($token, $now)
+                || $locked->binding === null || $head->checkpointVersion !== $locked->stateVersion
+                || !LeaseBinding::matches($token, $locked->documentId, $locked->type, $locked->binding, $head->checkpointVersion)) {
+                throw new CollaborationCheckpointConflictException(CollaborationCheckpointConflictException::LEASE);
+            }
+            if ($head->leaseRefused) {
+                return;
+            }
+
+            $this->log->rows('collaboration_heads', $locked->documentId, $generation)->update([
+                'compaction_refusal' => 'projection_loss',
+                'refused_at' => $this->log->timestamp($now),
+                'refused_through_seq' => $head->leaseThroughSeq,
+                'refusal_count' => $head->refusalCount + 1,
+                'lease_refused' => true,
+                'updated_at' => $now,
+            ]);
+        });
     }
 
     /**
@@ -244,6 +274,7 @@ final readonly class CompactionLeases
             $expiresAt = $now->copy()->addSeconds($this->config->compactionLeaseTtl())->startOfSecond();
             $this->log->rows('collaboration_heads', $locked->documentId, $locked->generation)->update([
                 'lease_token' => $token,
+                'lease_refused' => false,
                 'lease_owner' => $hubId,
                 'lease_expires_at' => $this->log->timestamp($expiresAt),
                 'lease_through_seq' => $head->headSeq,

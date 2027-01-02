@@ -55,7 +55,7 @@ final readonly class CollaborationCallResolver
     private const string NONCE_CACHE_PREFIX = 'vaulter:collaboration:webhook-nonce:';
 
     // Only the registered route suffix is shared across proxies and API prefixes.
-    private const string HUB_ROUTE = '~/collaboration/hub/(?:authenticate|load|append|renew|ownership/(?:acquire|renew)|commands/(?:next|settle)|branches/recover|compaction/lease|checkpoint|recheck)\z~';
+    private const string HUB_ROUTE = '~/collaboration/hub/(?:authenticate|load|append|renew|ownership/(?:acquire|renew)|commands/(?:next|settle)|branches/recover|compaction/(?:lease|refuse)|checkpoint|recheck)\z~';
 
     public function __construct(
         private CollaborationOptions $config,

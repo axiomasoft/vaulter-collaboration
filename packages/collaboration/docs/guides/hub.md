@@ -121,7 +121,7 @@ startup and fails fast** if required production values are missing or a number i
 | `VAULTER_COLLAB_PORT` | `1234` | WebSocket port clients connect to (`ws(s)://host:PORT`). |
 | `VAULTER_API_URL` | *(derived)* | Versioned API base the hub calls, e.g. `https://app.example.com/api/vaulter/v1`. **Must end with `/v1`**: a base without it stops the hub at start. |
 | `VAULTER_BACKEND_URL` | `http://localhost` | Your Laravel app base URL the hub calls back into. **Required in production.** |
-| `VAULTER_API_PREFIX` | `api/vaulter` | The Vaulter route prefix. Calls resolve to `{BACKEND}/{PREFIX}/v1/collaboration/hub/{authenticate,load,append,renew,recheck,compaction/lease,checkpoint}`. |
+| `VAULTER_API_PREFIX` | `api/vaulter` | The Vaulter route prefix. Calls resolve to `{BACKEND}/{PREFIX}/v1/collaboration/hub/{authenticate,load,append,renew,recheck,compaction/lease,compaction/refuse,checkpoint}`. |
 | `VAULTER_LARAVEL_WEBHOOK_URL` | *(derived)* | Explicit full base (…/v1); overrides all the above (reverse proxy / split host). |
 | `VAULTER_COLLAB_WEBHOOK_SECRET` | *(unset)* | Key of the HMAC signature of every backend call and of `POST /control`. Must equal the Laravel `vaulter-collaboration.hub.webhook_secret`; the secret itself is never sent. Required: without it every call is refused. |
 | `VAULTER_COLLAB_WEBHOOK_TIMEOUT_MS` | `10000` | Backend round-trip timeout. |

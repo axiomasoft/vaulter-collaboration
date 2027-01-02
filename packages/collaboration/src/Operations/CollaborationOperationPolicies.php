@@ -27,6 +27,7 @@ final class CollaborationOperationPolicies implements OperationPolicySource
                 'collaboration.hub.renew',
                 'collaboration.hub.append',
                 'collaboration.hub.compaction.lease',
+                'collaboration.hub.compaction.refuse',
                 'collaboration.hub.checkpoint',
                 'collaboration.hub.recheck',
                 'collaboration.hub.ownership.acquire',

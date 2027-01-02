@@ -203,6 +203,7 @@ test('a lease that runs out before its publication is not published', async (t) 
 test('a projection that would lose an attribute is not published; the error is logged and counted', async (t) => {
   const { mock, worker, logged } = await workerFor(t, {
     'compaction/lease': leases([leaseEntry('42', { attributes: { 'data-secret': 'keep-me' } })]),
+    'compaction/refuse': () => ({ body: { recorded: true } }),
     checkpoint: published(true),
   })
 
@@ -216,6 +217,46 @@ test('a projection that would lose an attribute is not published; the error is l
   assert.match(logged.error[0], /document 42 generation 3/)
   assert.match(logged.error[0], /paragraph\.data-secret/)
 })
+
+for (const status of [200, 409]) {
+  test(`projection refusal (${status}) retries a transient error and the next lease can publish`, async () => {
+    const { log, logged } = recordingLog()
+    const reports = []
+    const publications = []
+    const worker = createWorker({
+      log,
+      sleep: async () => {},
+      backendOptions: {
+        config: { webhookBase: 'https://example.test', webhookSecret: 'test-secret' },
+        fetchImpl: async (url, init) => {
+          if (url.endsWith('/compaction/lease')) {
+            return Response.json([leaseEntry('42', { attributes: { unknown: 'lost' } }), leaseEntry('43')])
+          }
+          if (url.endsWith('/compaction/refuse')) {
+            reports.push(init)
+            if (reports.length === 1) return Response.json({}, { status: 503 })
+            return Response.json({ recorded: status === 200 }, { status })
+          }
+          publications.push(JSON.parse(init.body).document)
+          return Response.json(published()().body)
+        },
+      },
+    })
+    const pass = await worker.runOnce()
+    assert.deepEqual(pass.results.map(result => result.outcome), [OUTCOME.FAILED, OUTCOME.PUBLISHED])
+    assert.deepEqual(publications, ['43'])
+    assert.equal(reports.length, 2)
+    for (const { body, headers } of reports) {
+      const { nonce, ...fields } = JSON.parse(body)
+      assert.ok(nonce)
+      assert.deepEqual(fields, { document: '42', generation: 3, lease_token: 'lease-42', reason: 'projection_loss' })
+      assert.ok(headers['X-Vaulter-Collab-Signature-V2'])
+      assert.equal(headers.Authorization, undefined)
+    }
+    if (status === 409) assert.match(logged.warn[0], /refusal.*409/)
+    else assert.deepEqual(logged.warn, [])
+  })
+}
 
 test('entries are compacted in the backend\'s order (drain requests first), and a full batch is leased again at once', async (t) => {
   const { mock, worker } = await workerFor(t, {

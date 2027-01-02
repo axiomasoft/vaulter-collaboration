@@ -96,6 +96,10 @@ final readonly class CollaborationDiagnostics
                 draining: $this->isDraining(),
                 driveId: $locked->driveId,
                 tenantId: $locked->tenantId,
+                compactionRefusal: $head?->compactionRefusal,
+                refusedAt: $head?->refusedAt?->toImmutable(),
+                refusalCount: $head->refusalCount ?? 0,
+                refusedThroughSeq: $head?->refusedThroughSeq,
             );
         });
     }
@@ -115,6 +119,8 @@ final readonly class CollaborationDiagnostics
         $oldest = null;
         $activeLeases = 0;
         $expiredLeases = 0;
+        $refused = 0;
+        $refusedItems = [];
         $items = [];
 
         $heads = $this->log->scan(static fn (Builder $query): Builder => $query
@@ -157,12 +163,21 @@ final readonly class CollaborationDiagnostics
                 $oldest = $head->tailOldestAt;
             }
 
-            if (count($items) < $maxItems) {
-                $items[] = [
+            // Surface refusals even if ordinary backlog fills the sample (doctor asks for one).
+            $isRefused = $head->compactionRefusal !== null;
+            if ($isRefused) {
+                $refused++;
+            }
+            if (count($isRefused ? $refusedItems : $items) < $maxItems) {
+                $item = [
                     'document_id' => $head->documentId,
                     'generation' => $head->generation,
                     'protocol' => $head->protocol,
                     'profile' => $head->profile,
+                    'compaction_refusal' => $head->compactionRefusal,
+                    'refused_at' => $head->refusedAt?->toImmutable()->toIso8601ZuluString(),
+                    'refusal_count' => $head->refusalCount,
+                    'refused_through_seq' => $head->refusedThroughSeq,
                     'pending_updates' => $pendingUpdates,
                     'tail_bytes' => $head->tailBytes,
                     'tail_wire_bytes' => $head->tailWireBytes,
@@ -172,6 +187,11 @@ final readonly class CollaborationDiagnostics
                     'lease_expired' => $leaseExpired,
                     'due' => $due,
                 ];
+                if ($isRefused) {
+                    $refusedItems[] = $item;
+                } else {
+                    $items[] = $item;
+                }
             }
         }
 
@@ -186,7 +206,8 @@ final readonly class CollaborationDiagnostics
             activeLeasesCount: $activeLeases,
             expiredLeasesCount: $expiredLeases,
             draining: $this->isDraining(),
-            items: $items,
+            items: array_slice([...$refusedItems, ...$items], 0, $maxItems),
+            refusedDocuments: $refused,
         );
     }
 

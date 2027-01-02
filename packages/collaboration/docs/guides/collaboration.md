@@ -257,7 +257,7 @@ every answer repeats it. They exist only while the module is active.
   `exp` verified; the room must agree with the claims) **and** an HMAC-SHA256 signature of `"{timestamp}.{rawBody}"`
   keyed by `hub.webhook_secret` in `X-Vaulter-Collab-Timestamp` + `X-Vaulter-Collab-Signature`. A stale timestamp or a
   signature seen before is refused; the hub puts a random `nonce` in every body.
-- The hub's own calls (`compaction/lease`, `checkpoint`, `recheck`) are not about one room connection, so the body
+- The hub's own calls (`compaction/lease`, `compaction/refuse`, `checkpoint`, `recheck`) are not about one room connection, so the body
   signature alone authenticates them; `recheck` verifies every token it names.
 
 Anything else is `401 actor_required` as `application/problem+json`. Every refusal carries a stable problem `code`
@@ -272,6 +272,7 @@ belongs to the token's drive and tenant, the generation is the current one, and 
 | `POST collaboration/hub/renew` | before `exp` | `{ room }` | A new token `{ token, room, generation, scope, mode, exp, jti, permissions_version }`, scoped by the rights now. |
 | `POST collaboration/hub/recheck` | after a control message | `{ connections[] }` (up to 200) | Per connection `none` / `read` / `write` with a reason. |
 | `POST collaboration/hub/compaction/lease` | compaction worker | `{ hub_id, max? }` | Up to `max` leases: checkpoint, version, tail and a lease token. |
+| `POST collaboration/hub/compaction/refuse` | compaction worker | `{ document, generation, lease_token, reason: "projection_loss" }` | Records [projection loss](troubleshooting.md#projection-loss) once per lease. |
 | `POST collaboration/hub/checkpoint` | compaction worker | `{ document, generation, lease_token, covered_from, covered_through, expected_checkpoint_version, state, content }` | `{ checkpoint_version, marker_cleared }`, or `409 collaboration_checkpoint_conflict`. |
 
 `append` rules:

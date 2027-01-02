@@ -45,6 +45,10 @@ Vue client ──ws(token=room JWT, doc=room name, ?protocol=2)──▶  this h
 6. A worker folds the log into checkpoints (PHP cannot merge Yjs). The same image runs it once, offline:
    `compact --pending [--deadline=<s>]` (exit `0` nothing left, `1` deadline with the pending documents listed, `2` usage).
 
+If compaction would lose data, the worker sends a signed `compaction/refuse` report under its lease.
+Check `php artisan vaulter:collaboration:status --json` for `projection_loss` and repair the schema before retrying.
+The backend's `vaulter:collaboration:recover-refused` command exports a refused log for operator review.
+
 The hub never holds the JWT signing secret and never logs tokens. It renews a token before it expires and closes a
 connection whose renewal is refused; a control message (Redis or the signed `POST /control`) makes it recheck the
 connections of a drive whose permissions changed.

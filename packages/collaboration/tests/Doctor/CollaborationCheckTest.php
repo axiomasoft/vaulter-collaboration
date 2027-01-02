@@ -183,3 +183,19 @@ it('probes Redis control channel subscribers when control.transport is redis', f
 
     expect(collaborationFindings()[0]->code)->toBe('collaboration.hub_ok');
 });
+
+it('reports projection refusal before the lag threshold even with another pending head first', function (): void {
+    Hub::configure();
+    config()->set('vaulter-collaboration.compaction.trigger_updates', 1);
+    Compaction::append(Hub::document(), 'first');
+    Compaction::append(Hub::document(), 'second');
+    $lease = Compaction::lease()[1];
+    Hub::callV2('compaction/refuse', [
+        'document' => $lease->nodeId, 'generation' => 0, 'lease_token' => $lease->token, 'reason' => 'projection_loss',
+    ], null)->assertOk();
+    configureHub();
+    $finding = collaborationFindings()[0];
+    expect($finding->code)->toBe('collaboration.compaction_refused')
+        ->and($finding->message)->toContain('projection_loss', $lease->log->documentId, '1 time(s)')
+        ->and($finding->remediation)->toContain('recover-refused');
+});

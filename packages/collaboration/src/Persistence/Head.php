@@ -37,6 +37,11 @@ final readonly class Head
         public ?Carbon $tailOldestAt,
         public ?Carbon $tailLatestAt,
         public ?string $receiptFloor,
+        public ?string $compactionRefusal,
+        public ?Carbon $refusedAt,
+        public int $refusalCount,
+        public ?int $refusedThroughSeq,
+        public bool $leaseRefused,
     ) {}
 
     /** Whether a compaction lease holds the generation at `$now`. */
