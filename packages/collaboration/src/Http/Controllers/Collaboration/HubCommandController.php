@@ -9,7 +9,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use JsonException;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
 use Vaulter\Collaboration\Contracts\CommandPayloadNormalizer;
@@ -19,8 +18,7 @@ use Vaulter\Collaboration\HocuspocusCollaborationDriver;
 use Vaulter\Collaboration\Http\Support\HubProtocol;
 use Vaulter\Collaboration\Persistence\BranchRecovery;
 use Vaulter\Collaboration\Persistence\CommandJournal;
-use Vaulter\Collaboration\Persistence\Head;
-use Vaulter\Collaboration\Persistence\LogSnapshot;
+use Vaulter\Collaboration\Persistence\RoomConflictReason;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\Persistence\UpdateLog;
@@ -81,17 +79,17 @@ final readonly class HubCommandController
             $head = $providedFence === null
                 ? $this->rooms->acquire($doc, $owner)
                 : $this->rooms->assertOwner($doc, $owner, $this->position($providedFence, 'owner_fence', min: 1));
-            $result = $this->lease($head);
+            $result = $head->leaseSummary();
             if ($request->input('include_log') === true) {
                 $after = $request->input('after_seq');
-                $result['log'] = $this->snapshot($this->updates->read($doc, $after === null ? null : $this->position($after, 'after_seq')));
+                $result['log'] = $this->updates->read($doc, $after === null ? null : $this->position($after, 'after_seq'))->toHubPayload(includeDocumentId: true);
             }
             if ($historicalIds !== null) {
                 if ($doc->tenantId === null && app(TenancyOptions::class)->enabled) {
-                    throw new RoomWriteConflict('invalid_tenant');
+                    throw new RoomWriteConflict(RoomConflictReason::InvalidTenant);
                 }
                 if ($head->headSeq !== $baseSeq) {
-                    throw new RoomWriteConflict('base_moved');
+                    throw new RoomWriteConflict(RoomConflictReason::BaseMoved);
                 }
                 $result['server_client_id'] = $this->rooms->allocateServer($doc, $doc->tenantId, $owner, $historicalIds);
             }
@@ -110,7 +108,7 @@ final readonly class HubCommandController
                 return ['released' => true];
             }
 
-            return $this->lease($this->rooms->renew($doc, $owner, $fence));
+            return $this->rooms->renew($doc, $owner, $fence)->leaseSummary();
         });
     }
 
@@ -124,10 +122,10 @@ final readonly class HubCommandController
             if ($request->input('read_log') === true) {
                 $head = $this->rooms->head($doc);
                 if ($head?->profile !== 'strict' || $doc->writeMode !== 'journal' || $doc->trashed) {
-                    throw new RoomWriteConflict('strict_profile_required');
+                    throw new RoomWriteConflict(RoomConflictReason::StrictProfileRequired);
                 }
 
-                return ['log' => $this->snapshot($this->updates->read($doc))];
+                return ['log' => $this->updates->read($doc)->toHubPayload(includeDocumentId: true)];
             }
             [$owner, $fence] = $this->owner($request);
             $this->rooms->assertOwner($doc, $owner, $fence);
@@ -164,12 +162,8 @@ final readonly class HubCommandController
         $reason = $request->input('reason');
         // The signed payload carries exact text windows. Laravel's string normalizer
         // removes boundary spaces from parsed inputs.
-        try {
-            $signed = json_decode($request->getContent(), true, flags: JSON_THROW_ON_ERROR);
-        } catch (JsonException) {
-            throw $this->invalid('evidence');
-        }
-        $evidence = is_array($signed) ? ($signed['evidence'] ?? []) : [];
+        $signed = HubProtocol::signedJson($request) ?? throw $this->invalid('evidence');
+        $evidence = $signed['evidence'] ?? [];
         if ($kind === 'reject') {
             if ($updates !== [] || $reason !== 'precondition_failed') {
                 throw $this->invalid('evidence');
@@ -224,10 +218,10 @@ final readonly class HubCommandController
             throw $this->invalid('document_id');
         }
         $result = $this->db->transaction(function () use ($document, $generation, $operation, $fencedPv): array {
-            $locked = $this->state->lockByDocumentId($document) ?? throw new RoomWriteConflict('resource_unavailable');
+            $locked = $this->state->lockByDocumentId($document) ?? throw new RoomWriteConflict(RoomConflictReason::ResourceUnavailable);
             $this->rooms->assertGeneration($locked, $generation);
             if ($this->rooms->protocol($locked) !== $this->driver->version()) {
-                throw new RoomWriteConflict('unsupported_protocol');
+                throw new RoomWriteConflict(RoomConflictReason::UnsupportedProtocol);
             }
             if ($fencedPv instanceof PermissionVersion && $this->versions instanceof PermissionVersions) {
                 $current = $this->versions->current($locked->driveId, $locked->nodeId);
@@ -248,43 +242,16 @@ final readonly class HubCommandController
         return [$this->uuid($request->input('owner_id'), 'owner_id'), $this->position($request->input('owner_fence'), 'owner_fence', min: 1)];
     }
 
-    /** @return array<string, mixed> */
-    private function lease(Head $head): array
-    {
-        return [
-            'owner_fence' => $head->ownerFence,
-            'owner_expires_at' => $head->ownerExpiresAt?->toISOString(),
-            'head_seq' => $head->headSeq,
-        ];
-    }
-
-    /** @return array<string, mixed> */
-    private function snapshot(LogSnapshot $log): array
-    {
-        return [
-            'generation' => $log->generation, 'state_version' => $log->stateVersion, 'type' => $log->type,
-            'schema_version' => $log->schemaVersion, 'profile' => $log->profile, 'checkpoint_seq' => $log->checkpointSeq,
-            'state_format' => $log->binding->stateFormat,
-            'head_seq' => $log->headSeq, 'checkpoint' => $log->checkpoint === null ? null : base64_encode($log->checkpoint),
-            'content' => $log->checkpoint === null ? $log->content : null, 'tail' => $log->tail,
-        ];
-    }
-
     private function envelope(mixed $row, int $generation, ?int $seed = null): UpdateEnvelope
     {
         if (!is_array($row) || !is_string($row['payload'] ?? null)) {
             throw $this->invalid('updates');
         }
         $max = $seed === null ? $this->options->updateBytes() : $this->options->maxStateBytes();
-        if (strlen($row['payload']) > 4 * (int) ceil($max / 3)) {
-            throw new CollaborationUpdateTooLargeException(intdiv(strlen($row['payload']), 4) * 3, $max);
-        }
-        $payload = base64_decode($row['payload'], strict: true);
-        if ($payload === false || $payload === '') {
+        try {
+            $payload = HubProtocol::decodeBoundedBase64($row['payload'], $max, 'updates', 'Invalid update payload.');
+        } catch (ValidationException) {
             throw $this->invalid('updates');
-        }
-        if (strlen($payload) > $max) {
-            throw new CollaborationUpdateTooLargeException(strlen($payload), $max);
         }
 
         return new UpdateEnvelope($generation, $this->uuid($row['update_id'] ?? null, 'update_id'), $payload, $this->hash($row['sha256'] ?? null, 'sha256'), 'server', $seed);

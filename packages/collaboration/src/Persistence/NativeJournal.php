@@ -30,7 +30,7 @@ final readonly class NativeJournal
     {
         $this->draining->assertAccepting();
         if ($protocol === 'yjs/2' || $document->writeMode !== 'journal' || $this->rooms->protocol($document) !== $protocol) {
-            throw new RoomWriteConflict('unsupported_protocol');
+            throw new RoomWriteConflict(RoomConflictReason::UnsupportedProtocol);
         }
         $this->rooms->selectProfile($document, strict: true, nativeProtocol: $protocol);
         $this->rooms->strictHead($document);
@@ -39,13 +39,13 @@ final readonly class NativeJournal
     /** @return array{owner_fence: int, head_seq: int, owner_expires_at: string|null} */
     public function acquire(LockedDocumentState $document, string $owner): array
     {
-        return $this->lease($this->rooms->acquire($document, $owner));
+        return $this->rooms->acquire($document, $owner)->leaseSummary();
     }
 
     /** @return array{owner_fence: int, head_seq: int, owner_expires_at: string|null} */
     public function renew(LockedDocumentState $document, string $owner, int $fence): array
     {
-        return $this->lease($this->rooms->renew($document, $owner, $fence));
+        return $this->rooms->renew($document, $owner, $fence)->leaseSummary();
     }
 
     public function release(LockedDocumentState $document, string $owner, int $fence): void
@@ -69,12 +69,12 @@ final readonly class NativeJournal
         $this->draining->assertAccepting();
         $head = $this->rooms->assertOwner($document, $owner, $fence);
         if ($head->headSeq !== $base || $checkpoint->coveredThrough !== $base + 1 || $head->checkpointSeq !== $base) {
-            throw new RoomWriteConflict('base_moved');
+            throw new RoomWriteConflict(RoomConflictReason::BaseMoved);
         }
         $this->updates->writeLocked($document, $head, $update, $base, allowDuplicate: false);
         $outcome = $this->state->publishCheckpoint($document, $checkpoint);
         if (!$outcome->published || $outcome->pending !== null) {
-            throw new RoomWriteConflict('checkpoint_moved');
+            throw new RoomWriteConflict(RoomConflictReason::CheckpointMoved);
         }
         $this->rooms->assertOwner($document, $owner, $fence);
         $now = $this->tables->leaseClock();
@@ -90,11 +90,5 @@ final readonly class NativeJournal
         $this->draining->assertAccepting();
 
         return $outcome->stateVersion;
-    }
-
-    /** @return array{owner_fence: int, head_seq: int, owner_expires_at: string|null} */
-    private function lease(Head $head): array
-    {
-        return ['owner_fence' => $head->ownerFence, 'head_seq' => $head->headSeq, 'owner_expires_at' => $head->ownerExpiresAt?->toISOString()];
     }
 }

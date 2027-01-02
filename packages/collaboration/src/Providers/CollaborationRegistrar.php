@@ -46,13 +46,7 @@ final class CollaborationRegistrar implements ModuleBindings
     {
         $app->bind(CollaborationOptions::class, static fn (Container $app): CollaborationOptions => self::options($app)->withContext($app->make(DocumentsOptions::class), is_string($url = $app->make('config')->get('app.url')) ? $url : null));
         $app->bind('vaulter.config_validator.collaboration', static fn (Container $app): Closure => static function () use ($app): void {
-            $config = $app->make(CollaborationOptions::class);
-            $config->assertDistinctHubSecrets();
-            $config->hubTokenTtl();
-            $config->hubClockSkew();
-            $config->controlTransport();
-            $config->mode();
-            ScheduleFrequency::fromMap('vaulter-collaboration.schedule', $app->make('config')->get('vaulter-collaboration.schedule', []), CollaborationSchedule::KEYS);
+            self::validateConfig($app);
         });
         $app->tag('vaulter.config_validator.collaboration', 'vaulter.config_validators');
 
@@ -86,20 +80,26 @@ final class CollaborationRegistrar implements ModuleBindings
 
     public function boot(Application $app): void
     {
-        $config = $app->make(CollaborationOptions::class);
-        // Structural validation first, in every environment, before any production-risk classifier runs.
-        $config->assertDistinctHubSecrets();
-        $config->hubTokenTtl();
-        $config->hubClockSkew();
-        $config->controlTransport();
-        $config->mode();
-        ScheduleFrequency::fromMap('vaulter-collaboration.schedule', $app->make('config')->get('vaulter-collaboration.schedule', []), CollaborationSchedule::KEYS);
+        $config = self::validateConfig($app);
         if (!$app->environment('production') && ($config->hubJwtKeysViolation() !== null || $config->hubWebhookSecret() === null)) {
             Log::warning('[Vaulter] Collaboration requires a usable JWT key set and a different webhook secret.');
         }
 
         self::registerBroadcastChannel();
         $app->make(Dispatcher::class)->listen(OwnerLeaseChanged::class, [ControlConsumer::class, 'handoff']);
+    }
+
+    private static function validateConfig(Container $app): CollaborationOptions
+    {
+        $config = $app->make(CollaborationOptions::class);
+        $config->assertDistinctHubSecrets();
+        $config->hubTokenTtl();
+        $config->hubClockSkew();
+        $config->controlTransport();
+        $config->mode();
+        ScheduleFrequency::fromMap('vaulter-collaboration.schedule', $app->make('config')->get('vaulter-collaboration.schedule', []), CollaborationSchedule::KEYS);
+
+        return $config;
     }
 
     /**

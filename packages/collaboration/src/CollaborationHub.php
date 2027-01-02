@@ -12,6 +12,7 @@ use Vaulter\Collaboration\Exceptions\CollaborationPermissionsStaleException;
 use Vaulter\Collaboration\Exceptions\CollaborationSeedConflictException;
 use Vaulter\Collaboration\Persistence\AppendResult;
 use Vaulter\Collaboration\Persistence\LogSnapshot;
+use Vaulter\Collaboration\Persistence\RoomConflictReason;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Persistence\UpdateEnvelope;
 use Vaulter\Collaboration\Persistence\UpdateLog;
@@ -32,6 +33,7 @@ use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Support\Identity;
 use Vaulter\ValueObjects\Access\Actor;
+use Vaulter\ValueObjects\Access\ActorRef;
 
 /**
  * The server side of the hub's protocol 2 calls on behalf of a room connection (authenticate, load, append). They
@@ -95,6 +97,22 @@ final readonly class CollaborationHub
         return $decision === null ? null : $this->checkedRoom($call, $decision);
     }
 
+    /** Resolve and verify the exact principal identity before consulting document authority. */
+    public static function resolveActor(HostUserResolver $users, ActorRef $principal, int|string $nodeId): Actor
+    {
+        $actor = $users->find($principal);
+        if ($actor === null) {
+            throw NodeNotFoundException::forId($nodeId);
+        }
+        $resolved = Actor::user($actor);
+        if ($resolved->ref()->type !== $principal->type
+            || Identity::stringify($resolved->ref()->id) !== Identity::stringify($principal->id)) {
+            throw NodeNotFoundException::forId($nodeId);
+        }
+
+        return $resolved;
+    }
+
     /** Validate the requested room and the complete principal before consulting document authority. */
     private function actor(CollaborationCall $call, mixed $room): Actor
     {
@@ -102,18 +120,7 @@ final readonly class CollaborationHub
             throw PermissionDeniedException::forAbility(Ability::View->value);
         }
 
-        $ref = $call->ref;
-        $actor = $this->users->find($call->principal);
-        if ($actor === null) {
-            throw NodeNotFoundException::forId($ref->nodeId);
-        }
-        $resolved = Actor::user($actor);
-        if ($resolved->ref()->type !== $call->principal->type
-            || Identity::stringify($resolved->ref()->id) !== Identity::stringify($call->principal->id)) {
-            throw NodeNotFoundException::forId($ref->nodeId);
-        }
-
-        return $resolved;
+        return self::resolveActor($this->users, $call->principal, $call->ref->nodeId);
     }
 
     /** The generation and binding fences are identical for every authorized hub call. */
@@ -193,12 +200,7 @@ final readonly class CollaborationHub
     }
 
     /**
-     * Protocol 2 load: the checkpoint and the committed tail (C, H] the hub replays, read together under the document
-     * and head locks. Before the first checkpoint there is no binary state: the log's first record is the hub's seed,
-     * and while the generation has no record yet, the JSON projection, read through the type, is what the hub builds the
-     * seed from (appended with `seed_state_version` = this `state_version`).
-     *
-     * @return array{generation: int, schema_version: int, type: string, state_version: int, checkpoint: string|null, checkpoint_seq: int, head_seq: int, content: array<string, mixed>|null, tail: list<array{seq: int, update_id: string, payload: string}>}
+     * @return array{generation: int, state_version: int, type: string, schema_version: int, protocol: string, state_format: string, checkpoint_seq: int, head_seq: int, checkpoint: string|null, content: array<string, mixed>|null, tail: list<array{seq: int, update_id: string, payload: string, sha256?: string}>, profile?: string, document_id?: string}
      */
     public function loadLog(HubRoom $room, CollaborationCall $call): array
     {
@@ -217,21 +219,7 @@ final readonly class CollaborationHub
 
         // Everything below comes from the locked snapshot, not from the room open() read before the locks: a write
         // between the two would pair one moment's content with another's state version.
-        return [
-            'generation' => $log->generation,
-            'schema_version' => $log->binding->schemaVersion,
-            'protocol' => $log->binding->protocol,
-            'state_format' => $log->binding->stateFormat,
-            'type' => $log->type,
-            'state_version' => $log->stateVersion,
-            'checkpoint' => $log->checkpoint === null ? null : base64_encode($log->checkpoint),
-            'checkpoint_seq' => $log->checkpointSeq,
-            'head_seq' => $log->headSeq,
-            'content' => $log->checkpoint === null
-                ? $log->content
-                : null,
-            'tail' => $log->tail,
-        ] + ($log->profile === 'strict' ? ['profile' => 'strict', 'document_id' => $log->documentId] : []);
+        return $log->toHubPayload(includeDocumentId: true);
     }
 
     /** A subject without View learns nothing a missing document would not tell (protocol 2 calls). */
@@ -253,7 +241,7 @@ final readonly class CollaborationHub
                 $head = $this->ownership->selectProfile($locked, strict: $compatible);
             }
             if ($head?->profile === 'strict' && !$compatible) {
-                throw new RoomWriteConflict('strict_hub_required');
+                throw new RoomWriteConflict(RoomConflictReason::StrictHubRequired);
             }
 
             return $head->profile ?? 'standard';
@@ -283,7 +271,7 @@ final readonly class CollaborationHub
             $this->assertFreshPermissionsVersion($call, $fencedPv);
             if ($update->origin === 'client') {
                 if ($session === null || $clientId === null || $update->seedStateVersion !== null) {
-                    throw new RoomWriteConflict('client_id_conflict');
+                    throw new RoomWriteConflict(RoomConflictReason::ClientIdConflict);
                 }
                 $this->ownership->assertBrowser($locked, $call->tenant, $this->subject($call), $session, $clientId);
             }

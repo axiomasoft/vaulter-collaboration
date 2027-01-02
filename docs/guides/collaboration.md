@@ -7,8 +7,8 @@
 The Laravel backend is the single source of truth for document state, access control, and durability. The Node.js Hub (`packages/hub`) is a stateless-on-disk real-time relay that loads room state from the backend and appends every binary update through the `collaboration/hub/*` endpoints.
 
 Core tables owned by `vaulter-collaboration`:
-- `v_collaboration_heads` — tracks the active `protocol` (e.g. `yjs/2`, `univer-sheets/1`), current `epoch`, `owner_fence`, and compaction lease state.
-- `v_collaboration_updates` — append-only binary (`bytea`) update log per room and epoch.
+- `v_collaboration_heads` — tracks the active `protocol` (e.g. `yjs/2`, `univer-sheets/1`), current `generation`, `owner_fence`, and compaction lease state.
+- `v_collaboration_updates` — append-only binary (`bytea`) update log per room and generation.
 - `v_collaboration_receipts` — idempotent update receipts keyed by client/hub receipt IDs.
 - `v_collaboration_client_ids` — allocates disjoint Yjs `clientID` ranges (split at `2^31`) so server-side/AI mutations and browser clients never collide.
 
@@ -25,7 +25,7 @@ Clients never connect to the Hub with raw session cookies or long-lived API toke
 
 ## 3. Epoch Fencing (`4409` / `4412`) & `owner_fence`
 
-Whenever a document undergoes an out-of-band state replacement (such as restoring a historical revision or importing a file), Laravel increments the room `epoch` and issues a new `owner_fence`.
+Whenever a document undergoes an out-of-band state replacement (such as restoring a historical revision or importing a file), Laravel increments the room `generation` and issues a new `owner_fence`.
 - **WebSocket close `4409` (`epoch_changed`):** When Laravel rejects operations from a stale generation, the Hub closes its room. The Vue composable freezes the unacknowledged envelopes in its `draft`, destroys the old `Y.Doc`, and opens the next session on a fresh document.
 - **WebSocket close `4412` (`handoff`)** starts a retry during an ownership transfer. A protocol incompatibility stops the session and exposes [recovery instructions](../../packages/collaboration/docs/guides/collaboration.md#incompatible-sessions-and-recovery).
 

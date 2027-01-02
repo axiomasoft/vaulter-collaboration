@@ -63,13 +63,13 @@ final readonly class BranchRecovery
         array $envelopes,
     ): array {
         if ($head->profile !== 'strict') {
-            throw new RoomWriteConflict('strict_profile_required');
+            throw new RoomWriteConflict(RoomConflictReason::StrictProfileRequired);
         }
         if ($envelopes === [] || count($envelopes) > self::MAX_ENVELOPES) {
-            throw new RoomWriteConflict('invalid_recovery_batch');
+            throw new RoomWriteConflict(RoomConflictReason::InvalidRecoveryBatch);
         }
         if ($head->headSeq !== $baseSeq) {
-            throw new RoomWriteConflict('base_moved', $baseSeq < $head->headSeq ? $this->updates->read($locked, $baseSeq) : null);
+            throw new RoomWriteConflict(RoomConflictReason::BaseMoved, $baseSeq < $head->headSeq ? $this->updates->read($locked, $baseSeq) : null);
         }
 
         $cursor = $head->headSeq;

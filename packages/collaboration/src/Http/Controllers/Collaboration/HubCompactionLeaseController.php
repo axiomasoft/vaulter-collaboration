@@ -68,29 +68,16 @@ final readonly class HubCompactionLeaseController
         return HubProtocol::mark($response);
     }
 
-    /** @return array<string, mixed> */
+    /** @return array{document: string, lease_token: string, lease_expires_at: string, checkpoint_version: int, head_seq: int, generation: int, state_version: int, type: string, schema_version: int, protocol: string, state_format: string, checkpoint_seq: int, checkpoint: string|null, content: array<string, mixed>|null, tail: list<array{seq: int, update_id: string, payload: string, sha256?: string}>, profile?: string, document_id?: string} */
     private function entry(CompactionLease $lease): array
     {
-        $log = $lease->log;
-
         return [
             'document' => $lease->nodeId,
-            'generation' => $log->generation,
             'lease_token' => $lease->token,
             'lease_expires_at' => self::wire($lease->expiresAt),
-            'checkpoint_seq' => $log->checkpointSeq,
-            'head_seq' => $lease->leaseThroughSeq,
             'checkpoint_version' => $lease->checkpointVersion,
-            'type' => $log->type,
-            'schema_version' => $log->binding->schemaVersion,
-            'protocol' => $log->binding->protocol,
-            'state_format' => $log->binding->stateFormat,
-            'checkpoint' => $log->checkpoint === null ? null : base64_encode($log->checkpoint),
-            'content' => $log->checkpoint === null
-                ? $log->content
-                : null,
-            'tail' => $log->tail,
-        ] + ($log->profile === 'strict' ? ['profile' => 'strict'] : []);
+            'head_seq' => $lease->leaseThroughSeq,
+        ] + $lease->log->toHubPayload();
     }
 
     /** The lease expiry as it has always been on the wire: UTC with microseconds and a trailing Z. */

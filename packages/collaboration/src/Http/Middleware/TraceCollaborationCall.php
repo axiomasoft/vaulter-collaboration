@@ -116,7 +116,7 @@ final readonly class TraceCollaborationCall
         );
     }
 
-    private static function validTraceparent(mixed $raw): ?string
+    public static function validTraceparent(mixed $raw): ?string
     {
         return is_string($raw) && Traceparent::parse($raw) !== null
             ? strtolower(trim($raw))

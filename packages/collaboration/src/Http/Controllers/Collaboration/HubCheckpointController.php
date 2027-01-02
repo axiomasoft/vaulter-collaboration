@@ -7,10 +7,8 @@ namespace Vaulter\Collaboration\Http\Controllers\Collaboration;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
-use JsonException;
 use Packman\Attributes\Internal;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
-use Vaulter\Collaboration\Exceptions\CollaborationUpdateTooLargeException;
 use Vaulter\Collaboration\Http\Support\HubProtocol;
 use Vaulter\Collaboration\Persistence\Checkpoint;
 use Vaulter\Collaboration\Persistence\CheckpointRequest;
@@ -48,7 +46,7 @@ final readonly class HubCheckpointController
         $state = $request->input('state');
         // TrimStrings and ConvertEmptyStringsToNull rewrite parsed input. The signature
         // covers the raw body, and the projection's text has to survive boundary spaces.
-        $content = $this->signedContent($request);
+        $content = HubProtocol::signedJson($request)['content'] ?? null;
         $protocol = $request->input('protocol');
         $format = $request->input('state_format');
         $schema = $request->input('schema_version');
@@ -83,40 +81,10 @@ final readonly class HubCheckpointController
             coveredFrom: $from,
             coveredThrough: $through,
             expectedCheckpointVersion: $version,
-            state: $this->state($state),
+            state: HubProtocol::decodeBoundedBase64($state, $this->config->maxStateBytes(), 'state', 'The state must be valid base64-encoded binary.'),
             content: array_filter($content, is_string(...), ARRAY_FILTER_USE_KEY),
             binding: new CollaborationStateBinding($protocol, $format, $schema, $generation),
             documentType: $type,
         );
-    }
-
-    /** The binary state, refused by its base64 length before decoding allocates it. */
-    private function state(string $encoded): string
-    {
-        $max = $this->config->maxStateBytes();
-        if (strlen($encoded) > 4 * (int) ceil($max / 3)) {
-            throw new CollaborationUpdateTooLargeException(intdiv(strlen($encoded), 4) * 3, $max);
-        }
-        $decoded = base64_decode($encoded, strict: true);
-        if ($decoded === false || $decoded === '') {
-            throw ValidationException::withMessages(['state' => ['The state must be valid base64-encoded binary.']]);
-        }
-        if (strlen($decoded) > $max) {
-            throw new CollaborationUpdateTooLargeException(strlen($decoded), $max);
-        }
-
-        return $decoded;
-    }
-
-    /** The projection object from the signed body, before middleware rewrites strings. */
-    private function signedContent(Request $request): mixed
-    {
-        try {
-            $signed = json_decode($request->getContent(), true, 512, JSON_THROW_ON_ERROR);
-        } catch (JsonException) {
-            return null;
-        }
-
-        return is_array($signed) ? ($signed['content'] ?? null) : null;
     }
 }

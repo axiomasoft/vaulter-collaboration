@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\Collaboration\Persistence;
 
 use Packman\Attributes\Api;
+use Packman\Attributes\Internal;
 use Vaulter\Documents\State\CollaborationStateBinding;
 
 /**
@@ -35,4 +36,31 @@ final readonly class LogSnapshot
         public CollaborationStateBinding $binding,
         public string $profile = 'standard',
     ) {}
+
+    /** @return array{generation: int, state_version: int, type: string, schema_version: int, protocol: string, state_format: string, checkpoint_seq: int, head_seq: int, checkpoint: string|null, content: array<string, mixed>|null, tail: list<array{seq: int, update_id: string, payload: string, sha256?: string}>, profile?: string, document_id?: string} */
+    #[Internal]
+    public function toHubPayload(bool $includeDocumentId = false): array
+    {
+        $payload = [
+            'generation' => $this->generation,
+            'schema_version' => $this->binding->schemaVersion,
+            'protocol' => $this->binding->protocol,
+            'state_format' => $this->binding->stateFormat,
+            'type' => $this->type,
+            'state_version' => $this->stateVersion,
+            'checkpoint' => $this->checkpoint === null ? null : base64_encode($this->checkpoint),
+            'checkpoint_seq' => $this->checkpointSeq,
+            'head_seq' => $this->headSeq,
+            'content' => $this->checkpoint === null ? $this->content : null,
+            'tail' => $this->tail,
+        ];
+        if ($this->profile === 'strict') {
+            $payload['profile'] = 'strict';
+            if ($includeDocumentId) {
+                $payload['document_id'] = $this->documentId;
+            }
+        }
+
+        return $payload;
+    }
 }
